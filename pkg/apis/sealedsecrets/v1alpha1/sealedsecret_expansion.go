@@ -3,7 +3,6 @@ package v1alpha1
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/rsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -48,7 +47,7 @@ func init() {
 
 // SealedSecretExpansion has methods to work with SealedSecrets resources.
 type SealedSecretExpansion interface {
-	Unseal(codecs runtimeserializer.CodecFactory, privKeys map[string]*rsa.PrivateKey) (*v1.Secret, error)
+	Unseal(codecs runtimeserializer.CodecFactory, privKeys map[string]*crypto.PrivateKey) (*v1.Secret, error)
 }
 
 // SealingScope is an enum that declares the mobility of a sealed secret by defining
@@ -128,7 +127,7 @@ func (s *SealedSecret) Scope() SealingScope {
 // provided secret. This encrypts all the secrets into a single encrypted
 // blob and stores it in the `Data` attribute. Keeping this for backward
 // compatibility.
-func NewSealedSecretV1(codecs runtimeserializer.CodecFactory, pubKey *rsa.PublicKey, secret *v1.Secret) (*SealedSecret, error) {
+func NewSealedSecretV1(codecs runtimeserializer.CodecFactory, pubKey *crypto.PublicKey, secret *v1.Secret) (*SealedSecret, error) {
 	info, ok := runtime.SerializerInfoForMediaType(codecs.SupportedMediaTypes(), runtime.ContentTypeJSON)
 	if !ok {
 		return nil, fmt.Errorf("binary can't serialize JSON")
@@ -148,7 +147,7 @@ func NewSealedSecretV1(codecs runtimeserializer.CodecFactory, pubKey *rsa.Public
 	// during decryption.
 	label := labelFor(secret)
 
-	ciphertext, err := crypto.HybridEncrypt(rand.Reader, pubKey, plaintext, label)
+	ciphertext, err := crypto.Encrypt(rand.Reader, pubKey, plaintext, label)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +205,7 @@ func StripLastAppliedAnnotations(annotations map[string]string) {
 // NewSealedSecret creates a new SealedSecret object wrapping the
 // provided secret. This encrypts only the values of each secrets
 // individually, so secrets can be updated one by one.
-func NewSealedSecret(codecs runtimeserializer.CodecFactory, pubKey *rsa.PublicKey, secret *v1.Secret) (*SealedSecret, error) {
+func NewSealedSecret(codecs runtimeserializer.CodecFactory, pubKey *crypto.PublicKey, secret *v1.Secret) (*SealedSecret, error) {
 	if SecretScope(secret) != ClusterWideScope && secret.GetNamespace() == "" {
 		return nil, fmt.Errorf("secret must declare a namespace")
 	}
@@ -242,7 +241,7 @@ func NewSealedSecret(codecs runtimeserializer.CodecFactory, pubKey *rsa.PublicKe
 	label := labelFor(secret)
 
 	for key, value := range secret.Data {
-		ciphertext, err := crypto.HybridEncrypt(rand.Reader, pubKey, value, label)
+		ciphertext, err := crypto.Encrypt(rand.Reader, pubKey, value, label)
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +249,7 @@ func NewSealedSecret(codecs runtimeserializer.CodecFactory, pubKey *rsa.PublicKe
 	}
 
 	for key, value := range secret.StringData {
-		ciphertext, err := crypto.HybridEncrypt(rand.Reader, pubKey, []byte(value), label)
+		ciphertext, err := crypto.Encrypt(rand.Reader, pubKey, []byte(value), label)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +262,7 @@ func NewSealedSecret(codecs runtimeserializer.CodecFactory, pubKey *rsa.PublicKe
 }
 
 // ValidateEncryptedData checks decryptability without rendering spec.template.data.
-func (s *SealedSecret) ValidateEncryptedData(privKeys map[string]*rsa.PrivateKey) error {
+func (s *SealedSecret) ValidateEncryptedData(privKeys map[string]*crypto.PrivateKey) error {
 	label := labelFor(s.GetObjectMeta())
 
 	if s.Spec.Data == nil {
@@ -274,7 +273,7 @@ func (s *SealedSecret) ValidateEncryptedData(privKeys map[string]*rsa.PrivateKey
 				errs = append(errs, multierror.Tag(key, err))
 				continue
 			}
-			if _, err := crypto.HybridDecrypt(rand.Reader, privKeys, valueBytes, label); err != nil {
+			if _, err := crypto.Decrypt(rand.Reader, privKeys, valueBytes, label); err != nil {
 				errs = append(errs, multierror.Tag(key, err))
 			}
 		}
@@ -286,23 +285,23 @@ func (s *SealedSecret) ValidateEncryptedData(privKeys map[string]*rsa.PrivateKey
 		if len(s.Spec.EncryptedData) > 0 {
 			return fmt.Errorf("cannot use the field 'encryptedData' and the deprecated field 'data' at the same time")
 		}
-		_, err := crypto.HybridDecrypt(rand.Reader, privKeys, s.Spec.Data, label)
+		_, err := crypto.Decrypt(rand.Reader, privKeys, s.Spec.Data, label)
 		return err
 	}
 	return fmt.Errorf("using deprecated 'data' field, use 'encryptedData' or flip the feature flag")
 }
 
 // Unseal decrypts and returns the embedded v1.Secret, rendering spec.template.data as a Go template.
-func (s *SealedSecret) Unseal(codecs runtimeserializer.CodecFactory, privKeys map[string]*rsa.PrivateKey) (*v1.Secret, error) {
+func (s *SealedSecret) Unseal(codecs runtimeserializer.CodecFactory, privKeys map[string]*crypto.PrivateKey) (*v1.Secret, error) {
 	return s.unseal(codecs, privKeys, true)
 }
 
 // UnsealWithoutTemplate is like Unseal but skips rendering spec.template.data, since it's not authenticated and could be used as a decryption oracle.
-func (s *SealedSecret) UnsealWithoutTemplate(codecs runtimeserializer.CodecFactory, privKeys map[string]*rsa.PrivateKey) (*v1.Secret, error) {
+func (s *SealedSecret) UnsealWithoutTemplate(codecs runtimeserializer.CodecFactory, privKeys map[string]*crypto.PrivateKey) (*v1.Secret, error) {
 	return s.unseal(codecs, privKeys, false)
 }
 
-func (s *SealedSecret) unseal(codecs runtimeserializer.CodecFactory, privKeys map[string]*rsa.PrivateKey, renderTemplate bool) (*v1.Secret, error) {
+func (s *SealedSecret) unseal(codecs runtimeserializer.CodecFactory, privKeys map[string]*crypto.PrivateKey, renderTemplate bool) (*v1.Secret, error) {
 	boolTrue := true
 	smeta := s.GetObjectMeta()
 
@@ -329,7 +328,7 @@ func (s *SealedSecret) unseal(codecs runtimeserializer.CodecFactory, privKeys ma
 				errs = append(errs, multierror.Tag(key, err))
 				continue
 			}
-			plaintext, err := crypto.HybridDecrypt(rand.Reader, privKeys, valueBytes, label)
+			plaintext, err := crypto.Decrypt(rand.Reader, privKeys, valueBytes, label)
 			if err != nil {
 				errs = append(errs, multierror.Tag(key, err))
 			}
@@ -385,7 +384,7 @@ func (s *SealedSecret) unseal(codecs runtimeserializer.CodecFactory, privKeys ma
 			return nil, fmt.Errorf("cannot use the field 'encryptedData' and the deprecated field 'data' at the same time")
 		}
 
-		plaintext, err := crypto.HybridDecrypt(rand.Reader, privKeys, s.Spec.Data, label)
+		plaintext, err := crypto.Decrypt(rand.Reader, privKeys, s.Spec.Data, label)
 		if err != nil {
 			return nil, err
 		}

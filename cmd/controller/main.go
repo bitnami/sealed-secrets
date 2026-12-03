@@ -33,6 +33,7 @@ var (
 func bindControllerFlags(f *controller.Flags, fs *flag.FlagSet) {
 	fs.StringVar(&f.KeyPrefix, "key-prefix", "sealed-secrets-key", "Prefix used to name keys.")
 	fs.IntVar(&f.KeySize, "key-size", 4096, "Size of encryption key.")
+	fs.BoolVar(&f.KeyMLKEM, "key-mlkem", false, "Generate new keys as hybrid RSA + ML-KEM-768 (FIPS 203) key pairs, so that kubeseal seals secrets with post-quantum hybrid encryption. Existing keys are not changed.")
 	fs.DurationVar(&f.ValidFor, "key-ttl", 10*365*24*time.Hour, "Duration that certificate is valid for.")
 	fs.StringVar(&f.MyCN, "my-cn", "", "Common name to be used as issuer/subject DN in generated certificate.")
 

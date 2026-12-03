@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -31,7 +30,6 @@ import (
 	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/cert"
-	"k8s.io/client-go/util/keyutil"
 )
 
 type ClientConfig interface {
@@ -39,7 +37,10 @@ type ClientConfig interface {
 	Namespace() (string, bool, error)
 }
 
-func ParseKey(r io.Reader) (*rsa.PublicKey, error) {
+// ParseKey reads the sealing public key from a PEM certificate. If the
+// certificate carries an ML-KEM-768 key, secrets sealed with the returned key
+// use hybrid RSA-OAEP + ML-KEM-768 encryption.
+func ParseKey(r io.Reader) (*crypto.PublicKey, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
@@ -55,16 +56,16 @@ func ParseKey(r io.Reader) (*rsa.PublicKey, error) {
 		return nil, errors.New("failed to read any certificates")
 	}
 
-	cert, ok := certs[0].PublicKey.(*rsa.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("expected RSA public key but found %v", certs[0].PublicKey)
+	pubKey, err := crypto.PublicKeyFromCertificate(certs[0])
+	if err != nil {
+		return nil, err
 	}
 
 	if time.Now().After(certs[0].NotAfter) {
 		return nil, fmt.Errorf("failed to encrypt using an expired certificate on %v", certs[0].NotAfter.Format("January 2, 2006"))
 	}
 
-	return cert, nil
+	return pubKey, nil
 }
 
 func prettyEncoder(codecs runtimeserializer.CodecFactory, mediaType string, gv runtime.GroupVersioner) (runtime.Encoder, error) {
@@ -220,7 +221,7 @@ func readSealedSecrets(r io.Reader) ([]*ssv1alpha1.SealedSecret, error) {
 // Seal reads a k8s Secret resource parsed from an input reader by a given codec, encrypts all its secrets
 // with a given public key, using the name and namespace found in the input secret, unless explicitly overridden
 // by the overrideName and overrideNamespace arguments.
-func Seal(clientConfig ClientConfig, outputFormat string, in io.Reader, out io.Writer, codecs runtimeserializer.CodecFactory, pubKey *rsa.PublicKey, scope ssv1alpha1.SealingScope, allowEmptyData bool, overrideName, overrideNamespace string) error {
+func Seal(clientConfig ClientConfig, outputFormat string, in io.Reader, out io.Writer, codecs runtimeserializer.CodecFactory, pubKey *crypto.PublicKey, scope ssv1alpha1.SealingScope, allowEmptyData bool, overrideName, overrideNamespace string) error {
 	secrets, err := readSecrets(in)
 	if err != nil {
 		return err
@@ -427,7 +428,7 @@ func decodeSealedSecret(codecs runtimeserializer.CodecFactory, b []byte) (*ssv1a
 	return &ss, nil
 }
 
-func SealMergingInto(clientConfig ClientConfig, outputFormat string, in io.Reader, filename string, codecs runtimeserializer.CodecFactory, pubKey *rsa.PublicKey, scope ssv1alpha1.SealingScope, allowEmptyData bool) error {
+func SealMergingInto(clientConfig ClientConfig, outputFormat string, in io.Reader, filename string, codecs runtimeserializer.CodecFactory, pubKey *crypto.PublicKey, scope ssv1alpha1.SealingScope, allowEmptyData bool) error {
 	// #nosec G304 -- should open user provided file
 	f, err := os.OpenFile(filename, os.O_RDWR, 0)
 	if err != nil {
@@ -492,11 +493,11 @@ func SealMergingInto(clientConfig ClientConfig, outputFormat string, in io.Reade
 	return nil
 }
 
-func EncryptSecretItem(w io.Writer, secretName, ns string, data []byte, scope ssv1alpha1.SealingScope, pubKey *rsa.PublicKey) error {
+func EncryptSecretItem(w io.Writer, secretName, ns string, data []byte, scope ssv1alpha1.SealingScope, pubKey *crypto.PublicKey) error {
 	// TODO(mkm): refactor cluster-wide/namespace-wide to an actual enum so we can have a simple flag
 	// to refer to the scope mode that is not a tuple of booleans.
 	label := ssv1alpha1.EncryptionLabel(ns, secretName, scope)
-	out, err := crypto.HybridEncrypt(rand.Reader, pubKey, data, label)
+	out, err := crypto.Encrypt(rand.Reader, pubKey, data, label)
 	if err != nil {
 		return err
 	}
@@ -514,7 +515,7 @@ func ParseFromFile(s string) (string, string) {
 	return c[0], c[1]
 }
 
-func readPrivKeysFromFile(filename string) ([]*rsa.PrivateKey, error) {
+func readPrivKeysFromFile(filename string) ([]*crypto.PrivateKey, error) {
 	// #nosec G304 -- should open user provided file
 	b, err := os.ReadFile(filename)
 	if err != nil {
@@ -523,7 +524,7 @@ func readPrivKeysFromFile(filename string) ([]*rsa.PrivateKey, error) {
 
 	res, err := parsePrivKey(b)
 	if err == nil {
-		return []*rsa.PrivateKey{res}, nil
+		return []*crypto.PrivateKey{res}, nil
 	}
 
 	var secrets []*v1.Secret
@@ -547,7 +548,7 @@ func readPrivKeysFromFile(filename string) ([]*rsa.PrivateKey, error) {
 		secrets = append(secrets, s...)
 	}
 
-	var keys []*rsa.PrivateKey
+	var keys []*crypto.PrivateKey
 	for _, s := range secrets {
 		tlsKey, ok := s.Data["tls.key"]
 		if !ok {
@@ -563,7 +564,7 @@ func readPrivKeysFromFile(filename string) ([]*rsa.PrivateKey, error) {
 	return keys, nil
 }
 
-func readPrivKey(filename string) (*rsa.PrivateKey, error) {
+func readPrivKey(filename string) (*crypto.PrivateKey, error) {
 	pks, err := readPrivKeysFromFile(filename)
 	if err != nil {
 		return nil, err
@@ -571,28 +572,21 @@ func readPrivKey(filename string) (*rsa.PrivateKey, error) {
 	return pks[0], nil
 }
 
-func parsePrivKey(b []byte) (*rsa.PrivateKey, error) {
-	key, err := keyutil.ParsePrivateKeyPEM(b)
-	if err != nil {
-		return nil, err
-	}
-	switch rsaKey := key.(type) {
-	case *rsa.PrivateKey:
-		return rsaKey, nil
-	default:
-		return nil, fmt.Errorf("unexpected private key type %T", key)
-	}
+// parsePrivKey parses a sealing key pair: an RSA private key, plus the
+// ML-KEM-768 private key of a hybrid key pair, if present.
+func parsePrivKey(b []byte) (*crypto.PrivateKey, error) {
+	return crypto.ParsePrivateKeyPEM(b)
 }
 
-func readPrivKeys(filenames []string) (map[string]*rsa.PrivateKey, error) {
-	res := map[string]*rsa.PrivateKey{}
+func readPrivKeys(filenames []string) (map[string]*crypto.PrivateKey, error) {
+	res := map[string]*crypto.PrivateKey{}
 	for _, filename := range filenames {
 		pks, err := readPrivKeysFromFile(filename)
 		if err != nil {
 			return nil, err
 		}
 		for _, pk := range pks {
-			fingerprint, err := crypto.PublicKeyFingerprint(&pk.PublicKey)
+			fingerprint, err := pk.Fingerprint()
 			if err != nil {
 				return nil, err
 			}

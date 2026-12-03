@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -101,12 +102,16 @@ func TestParseKey(t *testing.T) {
 		t.Fatalf("Failed to parse test key: %v", err)
 	}
 
-	if key.N.Cmp(testModulus) != 0 {
-		t.Errorf("Unexpected key modulus: %v", key.N)
+	if key.RSA.N.Cmp(testModulus) != 0 {
+		t.Errorf("Unexpected key modulus: %v", key.RSA.N)
 	}
 
-	if key.E != testExponent {
-		t.Errorf("Unexpected key exponent: %v", key.E)
+	if key.RSA.E != testExponent {
+		t.Errorf("Unexpected key exponent: %v", key.RSA.E)
+	}
+
+	if key.MLKEM != nil {
+		t.Errorf("Unexpected ML-KEM-768 key in an RSA-only certificate")
 	}
 }
 
@@ -531,7 +536,7 @@ func mkTestSecret(t *testing.T, key, value string, opts ...mkTestSecretOpt) []by
 	return inbuf.Bytes()
 }
 
-func mkTestSealedSecret(t *testing.T, pubKey *rsa.PublicKey, key, value string, opts ...mkTestSecretOpt) []byte {
+func mkTestSealedSecret(t *testing.T, pubKey *crypto.PublicKey, key, value string, opts ...mkTestSecretOpt) []byte {
 	clientConfig := &mockClientConfig{namespace: "testns", namespaceSet: false}
 	outputFormat := "json"
 	inbuf := bytes.NewBuffer(mkTestSecret(t, key, value, opts...))
@@ -544,20 +549,23 @@ func mkTestSealedSecret(t *testing.T, pubKey *rsa.PublicKey, key, value string, 
 }
 
 // TODO(mkm): rename newTestKeyPair to newTestKeyPairs.
-func newTestKeyPair(t *testing.T) (*rsa.PublicKey, map[string]*rsa.PrivateKey) {
-	privKey, _, err := crypto.GeneratePrivateKeyAndCert(2048, time.Hour, "testcn")
+func newTestKeyPair(t *testing.T) (*crypto.PublicKey, map[string]*crypto.PrivateKey) {
+	return newTestKeyPairWithMLKEM(t, false)
+}
+
+func newTestKeyPairWithMLKEM(t *testing.T, withMLKEM bool) (*crypto.PublicKey, map[string]*crypto.PrivateKey) {
+	privKey, _, err := crypto.GenerateKeyAndCert(2048, withMLKEM, time.Hour, "testcn")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubKey := &privKey.PublicKey
 
-	fp, err := crypto.PublicKeyFingerprint(pubKey)
+	fp, err := privKey.Fingerprint()
 	if err != nil {
 		t.Fatal(err)
 	}
-	privKeys := map[string]*rsa.PrivateKey{fp: privKey}
+	privKeys := map[string]*crypto.PrivateKey{fp: privKey}
 
-	return pubKey, privKeys
+	return privKey.Public(), privKeys
 }
 
 func TestUnseal(t *testing.T) {
@@ -572,7 +580,7 @@ func TestUnseal(t *testing.T) {
 		t.Fatal("assuming only one test key-pair")
 	}
 	for _, key := range privKeys {
-		err := pem.Encode(pkFile, &pem.Block{Type: keyutil.RSAPrivateKeyBlockType, Bytes: x509.MarshalPKCS1PrivateKey(key)})
+		err := pem.Encode(pkFile, &pem.Block{Type: keyutil.RSAPrivateKeyBlockType, Bytes: x509.MarshalPKCS1PrivateKey(key.RSA)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -620,7 +628,7 @@ func TestUnsealList(t *testing.T) {
 
 	var secrets [][]byte
 	for _, key := range privKeys {
-		b := pem.EncodeToMemory(&pem.Block{Type: keyutil.RSAPrivateKeyBlockType, Bytes: x509.MarshalPKCS1PrivateKey(key)})
+		b := pem.EncodeToMemory(&pem.Block{Type: keyutil.RSAPrivateKeyBlockType, Bytes: x509.MarshalPKCS1PrivateKey(key.RSA)})
 		buf, err := runtime.Encode(prettyEnc, &v1.Secret{Data: map[string][]byte{"tls.key": b}})
 		if err != nil {
 			t.Fatal(err)
@@ -958,7 +966,7 @@ func TestReadPrivKeySecret(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, want := pkr.D.String(), pkw.D.String(); got != want {
+	if got, want := pkr.RSA.D.String(), pkw.D.String(); got != want {
 		t.Errorf("got: %q, want: %q", got, want)
 	}
 }
@@ -986,7 +994,7 @@ func TestReadPrivKeyPEM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, want := pkr.D.String(), pkw.D.String(); got != want {
+	if got, want := pkr.RSA.D.String(), pkw.D.String(); got != want {
 		t.Errorf("got: %q, want: %q", got, want)
 	}
 }
@@ -1124,4 +1132,85 @@ func (m *mockClientConfig) ConfigAccess() clientcmd.ConfigAccess {
 
 func (m *mockClientConfig) RawConfig() (clientcmdapi.Config, error) {
 	return clientcmdapi.Config{}, nil
+}
+
+func TestParseKeyMLKEM(t *testing.T) {
+	key, cert, err := crypto.GenerateKeyAndCert(2048, true, time.Hour, "testcn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: certUtil.CertificateBlockType, Bytes: cert.Raw})
+
+	pubKey, err := ParseKey(bytes.NewReader(certPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pubKey.RSA.Equal(&key.RSA.PublicKey) {
+		t.Errorf("RSA public key mismatch")
+	}
+	if pubKey.MLKEM == nil || !bytes.Equal(pubKey.MLKEM.Bytes(), key.MLKEM.EncapsulationKey().Bytes()) {
+		t.Errorf("ML-KEM-768 public key mismatch")
+	}
+
+	var buf bytes.Buffer
+	if err := EncryptSecretItem(&buf, "myname", "myns", []byte("hunter2"), ssv1alpha1.StrictScope, pubKey); err != nil {
+		t.Fatal(err)
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(buf.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(ciphertext, []byte{0x00, 0x00, 0x02}) {
+		t.Errorf("sealing with an ML-KEM certificate did not produce a hybrid ciphertext")
+	}
+}
+
+// TestUnsealMLKEM checks offline recovery (--recovery-unseal) of hybrid
+// sealed secrets, from a PEM key file and from a backed up key secret.
+func TestUnsealMLKEM(t *testing.T) {
+	pubKey, privKeys := newTestKeyPairWithMLKEM(t, true)
+	if pubKey.MLKEM == nil {
+		t.Fatal("test key has no ML-KEM-768 part")
+	}
+	var key *crypto.PrivateKey
+	for _, k := range privKeys {
+		key = k
+	}
+	keyPEM, err := crypto.MarshalPrivateKeyPEM(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secretYAML bytes.Buffer
+	if err := resourceOutput(&secretYAML, "yaml", scheme.Codecs, v1.SchemeGroupVersion, &v1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		Data:     map[string][]byte{v1.TLSPrivateKeyKey: keyPEM},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ss := mkTestSealedSecret(t, pubKey, "foo", "secret1")
+
+	for name, content := range map[string][]byte{"PEM": keyPEM, "Secret": secretYAML.Bytes()} {
+		t.Run(name, func(t *testing.T) {
+			keyFile := filepath.Join(t.TempDir(), "key")
+			if err := os.WriteFile(keyFile, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var buf bytes.Buffer
+			if err := UnsealSealedSecret(&buf, bytes.NewBuffer(ss), []string{keyFile}, "json", scheme.Codecs); err != nil {
+				t.Fatal(err)
+			}
+			secrets, err := readSecrets(&buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(secrets) != 1 {
+				t.Fatalf("got %d secrets, want 1", len(secrets))
+			}
+			if got, want := string(secrets[0].Data["foo"]), "secret1"; got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
 }

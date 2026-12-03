@@ -64,12 +64,12 @@ func waitForServer(t *testing.T, addr string) {
 func TestHttpCert(t *testing.T) {
 	validFor := time.Hour
 	cn := "my-cn"
-	_, certBefore, err := generatePrivateKeyAndCert(2048, validFor, cn)
+	_, certBefore, err := generatePrivateKeyAndCert(2048, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, certAfter, err := generatePrivateKeyAndCert(2048, validFor, cn)
+	_, certAfter, err := generatePrivateKeyAndCert(2048, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}

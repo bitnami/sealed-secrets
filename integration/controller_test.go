@@ -23,7 +23,6 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	certUtil "k8s.io/client-go/util/cert"
-	"k8s.io/client-go/util/keyutil"
 
 	ssv1alpha1 "github.com/bitnami/sealed-secrets/pkg/apis/sealedsecrets/v1alpha1"
 	ssclient "github.com/bitnami/sealed-secrets/pkg/client/clientset/versioned"
@@ -86,7 +85,7 @@ func compareLastTimes(ss *ssv1alpha1.SealedSecret) bool {
 	return false
 }
 
-func fetchKeys(ctx context.Context, c corev1.SecretsGetter) (map[string]*rsa.PrivateKey, []*x509.Certificate, error) {
+func fetchKeys(ctx context.Context, c corev1.SecretsGetter) (map[string]*crypto.PrivateKey, []*x509.Certificate, error) {
 	list, err := c.Secrets(*controllerNs).List(ctx, metav1.ListOptions{
 		LabelSelector: keySelector,
 	})
@@ -101,7 +100,7 @@ func fetchKeys(ctx context.Context, c corev1.SecretsGetter) (map[string]*rsa.Pri
 	sort.Sort(ssv1alpha1.ByCreationTimestamp(list.Items))
 	latestKey := &list.Items[len(list.Items)-1]
 
-	privKey, err := keyutil.ParsePrivateKeyPEM(latestKey.Data[v1.TLSPrivateKeyKey])
+	privKey, err := crypto.ParsePrivateKeyPEM(latestKey.Data[v1.TLSPrivateKeyKey])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -115,12 +114,11 @@ func fetchKeys(ctx context.Context, c corev1.SecretsGetter) (map[string]*rsa.Pri
 		return nil, nil, fmt.Errorf("failed to read any certificates")
 	}
 
-	rsaPrivKey := privKey.(*rsa.PrivateKey)
-	fp, err := crypto.PublicKeyFingerprint(&rsaPrivKey.PublicKey)
+	fp, err := privKey.Fingerprint()
 	if err != nil {
 		return nil, nil, err
 	}
-	privKeys := map[string]*rsa.PrivateKey{fp: rsaPrivKey}
+	privKeys := map[string]*crypto.PrivateKey{fp: privKey}
 	return privKeys, certs, nil
 }
 
@@ -151,7 +149,7 @@ var _ = Describe("create", func() {
 	const secretName = "testsecret"
 	var ss *ssv1alpha1.SealedSecret
 	var s *v1.Secret
-	var pubKey *rsa.PublicKey
+	var pubKey *crypto.PublicKey
 	var (
 		ctx       context.Context
 		cancelLog context.CancelFunc
@@ -182,7 +180,8 @@ var _ = Describe("create", func() {
 
 		_, certs, err := fetchKeys(ctx, c)
 		Expect(err).NotTo(HaveOccurred())
-		pubKey = certs[0].PublicKey.(*rsa.PublicKey)
+		pubKey, err = crypto.PublicKeyFromCertificate(certs[0])
+		Expect(err).NotTo(HaveOccurred())
 
 		fmt.Fprintf(GinkgoWriter, "Sealing Secret %#v\n", s)
 		ss, err = ssv1alpha1.NewSealedSecret(scheme.Codecs, pubKey, s)
@@ -293,7 +292,7 @@ var _ = Describe("create", func() {
 		Context("With appended encrypted keys", func() {
 			BeforeEach(func() {
 				label := fmt.Sprintf("%s/%s", s.Namespace, s.Name)
-				ciphertext, err := crypto.HybridEncrypt(rand.Reader, pubKey, []byte("new!"), []byte(label))
+				ciphertext, err := crypto.Encrypt(rand.Reader, pubKey, []byte("new!"), []byte(label))
 				Expect(err).NotTo(HaveOccurred())
 
 				ss.Spec.EncryptedData["foo2"] = base64.StdEncoding.EncodeToString(ciphertext)
@@ -711,7 +710,7 @@ var _ = Describe("create", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			fmt.Fprintf(GinkgoWriter, "Resealing with wrong key\n")
-			ss, err = ssv1alpha1.NewSealedSecret(scheme.Codecs, &wrongKey.PublicKey, s)
+			ss, err = ssv1alpha1.NewSealedSecret(scheme.Codecs, &crypto.PublicKey{RSA: &wrongKey.PublicKey}, s)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -736,7 +735,7 @@ var _ = Describe("create", func() {
 	Describe("Custom Secret Type", func() {
 		BeforeEach(func() {
 			label := fmt.Sprintf("%s/%s", s.Namespace, s.Name)
-			ciphertext, err := crypto.HybridEncrypt(rand.Reader, pubKey, []byte("{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"c3R...zE2\"}}}"), []byte(label))
+			ciphertext, err := crypto.Encrypt(rand.Reader, pubKey, []byte("{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"c3R...zE2\"}}}"), []byte(label))
 			Expect(err).NotTo(HaveOccurred())
 
 			ss.Spec.EncryptedData[".dockerconfigjson"] = base64.StdEncoding.EncodeToString(ciphertext)

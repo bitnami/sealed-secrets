@@ -32,7 +32,6 @@ import (
 	ssclientset "github.com/bitnami/sealed-secrets/pkg/client/clientset/versioned"
 	ssv1alpha1client "github.com/bitnami/sealed-secrets/pkg/client/clientset/versioned/typed/sealedsecrets/v1alpha1"
 	ssinformer "github.com/bitnami/sealed-secrets/pkg/client/informers/externalversions"
-	"github.com/bitnami/sealed-secrets/pkg/crypto"
 	"github.com/bitnami/sealed-secrets/pkg/multidocyaml"
 )
 
@@ -173,7 +172,7 @@ func watchKeySecrets(kinformer informers.SharedInformerFactory, registry *KeyReg
 			if err != nil {
 				return
 			}
-			fp, err := crypto.PublicKeyFingerprint(&key.PublicKey)
+			fp, err := key.Fingerprint()
 			if err != nil {
 				return
 			}
@@ -652,7 +651,7 @@ func (c *Controller) Rotate(content []byte) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("error getting latest private key. %v", err)
 		}
-		resealedSecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, &latestPrivKey.PublicKey, secret)
+		resealedSecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, latestPrivKey.Public(), secret)
 		if err != nil {
 			return nil, fmt.Errorf("error creating new sealed secret. %v", err)
 		}

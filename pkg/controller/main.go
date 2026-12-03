@@ -45,6 +45,7 @@ var (
 type Flags struct {
 	KeyPrefix               string
 	KeySize                 int
+	KeyMLKEM                bool
 	ValidFor                time.Duration
 	MyCN                    string
 	KeyRenewPeriod          time.Duration
@@ -75,7 +76,7 @@ func initKeyPrefix(keyPrefix string) (string, error) {
 	return validateKeyPrefix(keyPrefix)
 }
 
-func initKeyRegistry(ctx context.Context, client kubernetes.Interface, r io.Reader, namespace, prefix, label string, keysize int, keyOrderPriority string) (*KeyRegistry, error) {
+func initKeyRegistry(ctx context.Context, client kubernetes.Interface, r io.Reader, namespace, prefix, label string, keysize int, mlkem bool, keyOrderPriority string) (*KeyRegistry, error) {
 	slog.Info("Searching for existing private keys")
 	secretList, err := client.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: keySelector.String(),
@@ -94,7 +95,7 @@ func initKeyRegistry(ctx context.Context, client kubernetes.Interface, r io.Read
 		// TODO(mkm): add the label to the legacy secret to simplify discovery and backups.
 	}
 
-	keyRegistry := NewKeyRegistry(client, namespace, prefix, label, keysize)
+	keyRegistry := NewKeyRegistry(client, namespace, prefix, label, keysize, mlkem)
 	sort.Sort(ssv1alpha1.ByCreationTimestamp(items))
 	for _, secret := range items {
 		err = registryNewKeyWithSecret(&secret, keyRegistry, keyOrderPriority)
@@ -121,7 +122,7 @@ func registryNewKeyWithSecret(secret *v1.Secret, keyRegistry *KeyRegistry, keyOr
 	if err := keyRegistry.registerNewKey(secret.Name, key, certs[0], orderingTime); err != nil {
 		return err
 	}
-	slog.Info("registered private key", "secretname", secret.Name)
+	slog.Info("registered private key", "secretname", secret.Name, "mlkem", key.MLKEM != nil)
 	return nil
 }
 
@@ -216,7 +217,7 @@ func Main(f *Flags, version string) error {
 		return err
 	}
 
-	keyRegistry, err := initKeyRegistry(ctx, clientset, rand.Reader, myNs, prefix, SealedSecretsKeyLabel, f.KeySize, f.KeyOrderPriority)
+	keyRegistry, err := initKeyRegistry(ctx, clientset, rand.Reader, myNs, prefix, SealedSecretsKeyLabel, f.KeySize, f.KeyMLKEM, f.KeyOrderPriority)
 	if err != nil {
 		return err
 	}
