@@ -62,6 +62,9 @@ type config struct {
 	flags        *cliFlags
 	clientConfig kubeseal.ClientConfig
 	ctx          context.Context
+	// insecureSkipTLSVerify mirrors --insecure-skip-tls-verify, which is otherwise only
+	// applied to Kubernetes API connections.
+	insecureSkipTLSVerify bool
 }
 
 func newConfig(clientConfig clientcmd.ClientConfig, flags *cliFlags) *config {
@@ -196,7 +199,7 @@ func runCLI(w io.Writer, cfg *config) (err error) {
 		return kubeseal.ReEncryptSealedSecret(cfg.ctx, cfg.clientConfig, flags.controllerNs, flags.controllerName, flags.outputFormat, input, w, scheme.Codecs)
 	}
 
-	f, err := kubeseal.OpenCert(cfg.ctx, cfg.clientConfig, flags.controllerNs, flags.controllerName, flags.certURL)
+	f, err := kubeseal.OpenCert(cfg.ctx, cfg.clientConfig, flags.controllerNs, flags.controllerName, flags.certURL, cfg.insecureSkipTLSVerify)
 	if err != nil {
 		return err
 	}
@@ -285,6 +288,7 @@ func mainE(w io.Writer, fs *flag.FlagSet, gofs *goflag.FlagSet, args []string) e
 
 	clientConfig := initClient(flags.kubeconfig, &overrides, os.Stdout)
 	cfg := newConfig(clientConfig, &flags)
+	cfg.insecureSkipTLSVerify = overrides.ClusterInfo.InsecureSkipTLSVerify
 	return runCLI(w, cfg)
 }
 
