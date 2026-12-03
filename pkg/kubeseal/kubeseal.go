@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -105,7 +106,7 @@ func getServicePortName(ctx context.Context, client corev1.CoreV1Interface, name
 
 // openCertLocal opens a cert URI or local filename, by fetching it locally from the client
 // (as opposed as openCertCluster which fetches it via HTTP but through the k8s API proxy).
-func openCertLocal(filenameOrURI string) (io.ReadCloser, error) {
+func openCertLocal(filenameOrURI string, insecureSkipTLSVerify bool) (io.ReadCloser, error) {
 	// detect if a certificate is a local file or an URI.
 	if ok, err := isFilename(filenameOrURI); err != nil {
 		return nil, err
@@ -113,15 +114,19 @@ func openCertLocal(filenameOrURI string) (io.ReadCloser, error) {
 		// #nosec G304 -- should open user provided file
 		return os.Open(filenameOrURI)
 	}
-	return openCertURI(filenameOrURI)
+	return openCertURI(filenameOrURI, insecureSkipTLSVerify)
 }
 
-func openCertURI(uri string) (io.ReadCloser, error) {
+func openCertURI(uri string, insecureSkipTLSVerify bool) (io.ReadCloser, error) {
 	// support file:// scheme. Note: we're opening the file using os.Open rather
 	// than using the file:// scheme below because there is no point in complicating our lives
 	// and escape the filename properly.
 
 	t := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if insecureSkipTLSVerify {
+		// #nosec G402 -- the user asked to skip verification with --insecure-skip-tls-verify
+		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
 	// #nosec: G111 -- we want to allow all files to be opened
 	t.RegisterProtocol("file", http.NewFileTransport(http.Dir("/")))
 	c := &http.Client{Transport: t}
@@ -150,9 +155,12 @@ func openCertCluster(ctx context.Context, c corev1.CoreV1Interface, namespace, n
 	return cert, nil
 }
 
-func OpenCert(ctx context.Context, clientConfig ClientConfig, controllerNs, controllerName string, certURL string) (io.ReadCloser, error) {
+// OpenCert opens the sealing certificate. When certURL is set it is read from that file or URL,
+// skipping TLS verification of an https URL if insecureSkipTLSVerify is true; otherwise it is
+// fetched from the controller through the Kubernetes API.
+func OpenCert(ctx context.Context, clientConfig ClientConfig, controllerNs, controllerName string, certURL string, insecureSkipTLSVerify bool) (io.ReadCloser, error) {
 	if certURL != "" {
-		return openCertLocal(certURL)
+		return openCertLocal(certURL, insecureSkipTLSVerify)
 	}
 
 	conf, err := clientConfig.ClientConfig()

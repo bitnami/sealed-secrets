@@ -118,6 +118,36 @@ func testClientConfig() clientcmd.ClientConfig {
 
 /* repeated from main here... ENDs */
 
+func TestOpenCertHTTPSInsecureSkipTLSVerify(t *testing.T) {
+	ctx := context.Background()
+	certFile := tmpfile(t, []byte(testCert))
+
+	// httptest.NewTLSServer uses a certificate the client does not trust,
+	// like a controller exposed through an ingress with a self-signed certificate.
+	s := httptest.NewTLSServer(http.FileServer(http.Dir(filepath.Dir(certFile))))
+	defer s.Close()
+	certURL := fmt.Sprintf("%s/%s", s.URL, filepath.Base(certFile))
+
+	if f, err := OpenCert(ctx, testClientConfig(), "default", "controller", certURL, false); err == nil {
+		f.Close()
+		t.Fatalf("expected a TLS verification error without --insecure-skip-tls-verify")
+	}
+
+	f, err := OpenCert(ctx, testClientConfig(), "default", "controller", certURL, true)
+	if err != nil {
+		t.Fatalf("expected the certificate to be fetched with --insecure-skip-tls-verify: %v", err)
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatalf("Error reading fetched certificate: %v", err)
+	}
+	if got := string(data); got != testCert {
+		t.Errorf("fetched certificate = %q, want %q", got, testCert)
+	}
+}
+
 func TestOpenCertFile(t *testing.T) {
 	ctx := context.Background()
 	clientConfig := testClientConfig()
@@ -139,7 +169,7 @@ func TestOpenCertFile(t *testing.T) {
 	}
 
 	for _, certURL := range testCases {
-		f, err := OpenCert(ctx, clientConfig, controllerNs, controllerName, certURL)
+		f, err := OpenCert(ctx, clientConfig, controllerNs, controllerName, certURL, false)
 		if err != nil {
 			t.Fatalf("Error reading test cert file: %v", err)
 		}
@@ -819,7 +849,7 @@ func sealTestItem(certFilename, secretNS, secretName, secretValue string, scope 
 	clientConfig := testClientConfig()
 	controllerNs := "default"
 	controllerName := "controller"
-	f, err := OpenCert(ctx, clientConfig, controllerNs, controllerName, certFilename)
+	f, err := OpenCert(ctx, clientConfig, controllerNs, controllerName, certFilename, false)
 	if err != nil {
 		return "", err
 	}
