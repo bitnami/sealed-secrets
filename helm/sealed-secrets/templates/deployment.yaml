@@ -93,6 +93,9 @@ spec:
             - --key-cutoff-time
             - {{ .Values.keycutofftime | quote }}
             {{- end }}
+            {{- if .Values.keymlkem }}
+            - --key-mlkem
+            {{- end }}
             {{- if .Values.rateLimit }}
             - --rate-limit
             - {{ .Values.rateLimit | quote }}

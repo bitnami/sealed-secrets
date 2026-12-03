@@ -99,6 +99,7 @@ The command removes all the Kubernetes components associated with the chart and 
 | `keyrenewperiod`                                  | Specifies key renewal period. Default 30 days                                                                      | `""`                                |
 | `keyttl`                                          | Specifies the certificate validity duration. Default 10 years.                                                     | `""`                                |
 | `keycutofftime`                                   | Specifies a date at which the controller should generate a new certificate. Useful in early key renewal scenarios. | `""`                                |
+| `keymlkem`                                        | Generate new sealing keys as hybrid RSA + ML-KEM-768 (post-quantum) keys. Existing keys are not changed            | `false`                             |
 | `rateLimit`                                       | Number of allowed sustained request per second for verify endpoint                                                 | `""`                                |
 | `rateLimitBurst`                                  | Number of requests allowed to exceed the rate limit per second for verify endpoint                                 | `""`                                |
 | `additionalNamespaces`                            | List of namespaces used to manage the Sealed Secrets                                                               | `[]`                                |

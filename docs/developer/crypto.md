@@ -111,7 +111,7 @@ To end this process, the `AES encrypted data` is decrypted using the AES session
 
 The controller can generate hybrid sealing keys, which pair the RSA key with an ML-KEM-768 key ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)). A secret sealed with a hybrid key stays confidential as long as *either* RSA-OAEP *or* ML-KEM-768 is unbroken. This protects sealed secrets stored in Git today against "harvest now, decrypt later" attacks by a future quantum computer, without relying on ML-KEM alone.
 
-Hybrid keys are opt-in: start the controller with `--key-mlkem` (or `SEALED_SECRETS_KEY_MLKEM=true`). Keys generated from then on are hybrid. Existing keys are not changed.
+Hybrid keys are opt-in: start the controller with `--key-mlkem` (or `SEALED_SECRETS_KEY_MLKEM=true`, or set `keymlkem: true` in the Helm chart values). Keys generated from then on are hybrid. Existing keys are not changed.
 
 ### Key storage and distribution
 
@@ -170,7 +170,7 @@ Keys provided through [bring your own certificates](../bring-your-own-certificat
 ### Migrating to hybrid keys
 
 1. Upgrade the controller and kubeseal.
-2. Add `--key-mlkem` to the controller arguments, and generate a new key: wait for the next key renewal, or use `--key-cutoff-time` (see [Early key renewal](../../README.md#early-key-renewal)).
+2. Add `--key-mlkem` to the controller arguments (with the Helm chart, set `keymlkem: true`), and generate a new key: wait for the next key renewal, or use `--key-cutoff-time` (the `keycutofftime` chart value; see [Early key renewal](../../README.md#early-key-renewal)).
 3. If you seal offline, fetch the new certificate again with `kubeseal --fetch-cert`. New secrets are sealed with the hybrid key.
 4. Re-encrypt existing SealedSecrets with `kubeseal --re-encrypt`, so that they also use the hybrid key.
 5. Back up the sealing keys as usual. The ML-KEM-768 private key is part of `tls.key`.
