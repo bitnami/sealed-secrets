@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -17,7 +16,7 @@ import (
 
 // A Key holds the cryptographic key pair and some metadata about it.
 type Key struct {
-	private      *rsa.PrivateKey
+	private      *crypto.PrivateKey
 	cert         *x509.Certificate
 	fingerprint  string
 	orderingTime time.Time
@@ -31,24 +30,27 @@ type KeyRegistry struct {
 	keyPrefix     string
 	keyLabel      string
 	keysize       int
+	mlkem         bool
 	keys          map[string]*Key
 	mostRecentKey *Key
 }
 
-// NewKeyRegistry creates a new KeyRegistry.
-func NewKeyRegistry(client kubernetes.Interface, namespace, keyPrefix, keyLabel string, keysize int) *KeyRegistry {
+// NewKeyRegistry creates a new KeyRegistry. When mlkem is true, the keys it
+// generates are hybrid RSA + ML-KEM-768 key pairs.
+func NewKeyRegistry(client kubernetes.Interface, namespace, keyPrefix, keyLabel string, keysize int, mlkem bool) *KeyRegistry {
 	return &KeyRegistry{
 		client:    client,
 		namespace: namespace,
 		keyPrefix: keyPrefix,
 		keysize:   keysize,
+		mlkem:     mlkem,
 		keyLabel:  keyLabel,
 		keys:      map[string]*Key{},
 	}
 }
 
 func (kr *KeyRegistry) generateKey(ctx context.Context, validFor time.Duration, cn string, privateKeyAnnotations string, privateKeyLabels string) (string, error) {
-	key, cert, err := generatePrivateKeyAndCert(kr.keysize, validFor, cn)
+	key, cert, err := generatePrivateKeyAndCert(kr.keysize, kr.mlkem, validFor, cn)
 	if err != nil {
 		return "", err
 	}
@@ -61,13 +63,13 @@ func (kr *KeyRegistry) generateKey(ctx context.Context, validFor time.Duration, 
 	if err := kr.registerNewKey(generatedName, key, cert, time.Now()); err != nil {
 		return "", err
 	}
-	slog.Info("New key written", "namespace", kr.namespace, "name", generatedName)
+	slog.Info("New key written", "namespace", kr.namespace, "name", generatedName, "mlkem", key.MLKEM != nil)
 	slog.Info("Certificate generated", "certificate", pem.EncodeToMemory(&pem.Block{Type: certUtil.CertificateBlockType, Bytes: cert.Raw}))
 	return generatedName, nil
 }
 
-func (kr *KeyRegistry) registerNewKey(keyName string, privKey *rsa.PrivateKey, cert *x509.Certificate, orderingTime time.Time) error {
-	fingerprint, err := crypto.PublicKeyFingerprint(&privKey.PublicKey)
+func (kr *KeyRegistry) registerNewKey(keyName string, privKey *crypto.PrivateKey, cert *x509.Certificate, orderingTime time.Time) error {
+	fingerprint, err := privKey.Fingerprint()
 	if err != nil {
 		return err
 	}
@@ -107,7 +109,7 @@ func (kr *KeyRegistry) unregisterKey(fingerprint string) {
 	}
 }
 
-func (kr *KeyRegistry) latestPrivateKey() (*rsa.PrivateKey, error) {
+func (kr *KeyRegistry) latestPrivateKey() (*crypto.PrivateKey, error) {
 	kr.mu.RLock()
 	defer kr.mu.RUnlock()
 
@@ -119,11 +121,11 @@ func (kr *KeyRegistry) latestPrivateKey() (*rsa.PrivateKey, error) {
 
 // privateKeys returns a snapshot copy of the private keys so callers
 // can iterate without holding the mutex.
-func (kr *KeyRegistry) privateKeys() map[string]*rsa.PrivateKey {
+func (kr *KeyRegistry) privateKeys() map[string]*crypto.PrivateKey {
 	kr.mu.RLock()
 	defer kr.mu.RUnlock()
 
-	m := make(map[string]*rsa.PrivateKey, len(kr.keys))
+	m := make(map[string]*crypto.PrivateKey, len(kr.keys))
 	for k, v := range kr.keys {
 		m[k] = v.private
 	}

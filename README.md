@@ -746,6 +746,14 @@ labeled as active.
 
 More details about crypto can be found [here](docs/developer/crypto.md).
 
+### Post-quantum hybrid keys
+
+By default, sealing keys are RSA keys. Start the controller with `--key-mlkem` (or `SEALED_SECRETS_KEY_MLKEM=true`, or `keymlkem: true` with the Helm chart) to generate hybrid RSA + ML-KEM-768 ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)) keys instead. Secrets sealed with a hybrid key stay confidential unless both RSA-OAEP and ML-KEM-768 are broken, which protects them against "harvest now, decrypt later" attacks by a future quantum computer. `kubeseal` picks up the ML-KEM-768 key from the certificate on its own.
+
+Existing keys are not changed: the setting applies from the next generated key (see [Early key renewal](#early-key-renewal)), and `kubeseal --re-encrypt` moves existing SealedSecrets to it. Controller releases without ML-KEM support cannot decrypt secrets sealed with a hybrid key, so do not roll the controller back after enabling it.
+
+See the [crypto documentation](docs/developer/crypto.md#hybrid-post-quantum-encryption-rsa-oaep--ml-kem-768) for the format, its security properties and the migration steps.
+
 ## Developing
 
 Developing guidelines can be found [in the Developer Guide](docs/developer/README.md).

@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
 	"sync"
@@ -15,19 +14,19 @@ func TestRegisterNewKey(t *testing.T) {
 	const keySize = 2048
 	validFor := time.Hour
 	cn := "my-cn"
-	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize)
+	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize, false)
 
 	if kr.keyLen() != 0 {
 		t.Fatal("this test assumes a new key registry has no keys")
 	}
 
-	key1, cert1, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key1, cert1, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t1 := time.Now()
 
-	key2, cert2, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key2, cert2, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +58,7 @@ func TestRegisterNewKey(t *testing.T) {
 
 func TestLatestPrivateKeyEmpty(t *testing.T) {
 	const keySize = 2048
-	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize)
+	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize, false)
 
 	key, err := kr.latestPrivateKey()
 	if err == nil {
@@ -74,13 +73,13 @@ func TestPrivateKeys(t *testing.T) {
 	const keySize = 2048
 	validFor := time.Hour
 	cn := "my-cn"
-	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize)
+	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize, false)
 
-	key1, cert1, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key1, cert1, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key2, cert2, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key2, cert2, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,24 +96,24 @@ func TestPrivateKeys(t *testing.T) {
 		t.Fatalf("privateKeys length: got %d, want %d", got, want)
 	}
 
-	fp1, err := crypto.PublicKeyFingerprint(&key1.PublicKey)
+	fp1, err := key1.Fingerprint()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fp2, err := crypto.PublicKeyFingerprint(&key2.PublicKey)
+	fp2, err := key2.Fingerprint()
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if got, ok := pkeys[fp1]; !ok {
 		t.Errorf("privateKeys missing fingerprint %s", fp1)
-	} else if got.PublicKey.N.Cmp(key1.PublicKey.N) != 0 {
+	} else if got.RSA.PublicKey.N.Cmp(key1.RSA.PublicKey.N) != 0 {
 		t.Errorf("privateKeys[%s]: public key mismatch", fp1)
 	}
 
 	if got, ok := pkeys[fp2]; !ok {
 		t.Errorf("privateKeys missing fingerprint %s", fp2)
-	} else if got.PublicKey.N.Cmp(key2.PublicKey.N) != 0 {
+	} else if got.RSA.PublicKey.N.Cmp(key2.RSA.PublicKey.N) != 0 {
 		t.Errorf("privateKeys[%s]: public key mismatch", fp2)
 	}
 }
@@ -123,13 +122,13 @@ func TestKeyLen(t *testing.T) {
 	const keySize = 2048
 	validFor := time.Hour
 	cn := "my-cn"
-	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize)
+	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize, false)
 
 	if got := kr.keyLen(); got != 0 {
 		t.Fatalf("keyLen on empty registry: got %d, want 0", got)
 	}
 
-	key1, cert1, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key1, cert1, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +139,7 @@ func TestKeyLen(t *testing.T) {
 		t.Fatalf("keyLen after one key: got %d, want 1", got)
 	}
 
-	key2, cert2, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key2, cert2, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +153,7 @@ func TestKeyLen(t *testing.T) {
 
 func TestMostRecentKeyTimeEmpty(t *testing.T) {
 	const keySize = 2048
-	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize)
+	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize, false)
 
 	_, err := kr.mostRecentKeyTime()
 	if err == nil {
@@ -166,16 +165,16 @@ func TestMostRecentKeyTime(t *testing.T) {
 	const keySize = 2048
 	validFor := time.Hour
 	cn := "my-cn"
-	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize)
+	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize, false)
 
 	t1 := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	t2 := time.Date(2025, 6, 15, 12, 0, 0, 0, time.UTC)
 
-	key1, cert1, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key1, cert1, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key2, cert2, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key2, cert2, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +204,7 @@ func TestMostRecentKeyTime(t *testing.T) {
 	}
 
 	// Register another key with an earlier time; mostRecentKeyTime should stay t2.
-	key3, cert3, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key3, cert3, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +223,7 @@ func TestMostRecentKeyTime(t *testing.T) {
 
 // pregenKey holds a pre-generated key and certificate for concurrent tests.
 type pregenKey struct {
-	key  *rsa.PrivateKey
+	key  *crypto.PrivateKey
 	cert *x509.Certificate
 }
 
@@ -238,14 +237,14 @@ func TestConcurrentAccess(t *testing.T) {
 	// Pre-generate all keys before spawning goroutines (key gen is slow).
 	pregenKeys := make([]pregenKey, numKeys)
 	for i := 0; i < numKeys; i++ {
-		key, cert, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+		key, cert, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		pregenKeys[i] = pregenKey{key: key, cert: cert}
 	}
 
-	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize)
+	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize, false)
 
 	var wg sync.WaitGroup
 
@@ -351,13 +350,13 @@ func TestUnregisterKey(t *testing.T) {
 	const keySize = 2048
 	validFor := time.Hour
 	cn := "my-cn"
-	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize)
+	kr := NewKeyRegistry(nil, "namespace", "prefix", "label", keySize, false)
 
-	key1, cert1, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key1, cert1, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key2, cert2, err := generatePrivateKeyAndCert(keySize, validFor, cn)
+	key2, cert2, err := generatePrivateKeyAndCert(keySize, false, validFor, cn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +371,7 @@ func TestUnregisterKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fp2, _ := crypto.PublicKeyFingerprint(&key2.PublicKey)
+	fp2, _ := key2.Fingerprint()
 	kr.unregisterKey(fp2)
 
 	if kr.keyLen() != 1 {

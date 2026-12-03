@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	"bytes"
+	"crypto/mlkem"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
@@ -179,17 +180,31 @@ func testRand() io.Reader {
 	return mathrand.New(mathrand.NewSource(42))
 }
 
-func generateTestKey(t *testing.T, rand io.Reader, bits int) (*rsa.PrivateKey, map[string]*rsa.PrivateKey) {
-	key, err := rsa.GenerateKey(rand, 2048)
+func generateTestKey(t *testing.T, rand io.Reader, bits int) (*crypto.PrivateKey, map[string]*crypto.PrivateKey) {
+	rsaKey, err := rsa.GenerateKey(rand, 2048)
 	if err != nil {
 		t.Fatalf("Failed to generate test key: %v", err)
 	}
-	fingerprint, err := crypto.PublicKeyFingerprint(&key.PublicKey)
+	return testKeyMap(t, &crypto.PrivateKey{RSA: rsaKey})
+}
+
+// generateTestMLKEMKey generates a hybrid RSA + ML-KEM-768 key pair.
+func generateTestMLKEMKey(t *testing.T, rand io.Reader) (*crypto.PrivateKey, map[string]*crypto.PrivateKey) {
+	key, _ := generateTestKey(t, rand, 2048)
+	dk, err := mlkem.GenerateKey768()
+	if err != nil {
+		t.Fatalf("Failed to generate ML-KEM-768 key: %v", err)
+	}
+	key.MLKEM = dk
+	return testKeyMap(t, key)
+}
+
+func testKeyMap(t *testing.T, key *crypto.PrivateKey) (*crypto.PrivateKey, map[string]*crypto.PrivateKey) {
+	fingerprint, err := key.Fingerprint()
 	if err != nil {
 		t.Fatalf("Failed to generate fingerprint: %v", err)
 	}
-	keys := map[string]*rsa.PrivateKey{fingerprint: key}
-	return key, keys
+	return key, map[string]*crypto.PrivateKey{fingerprint: key}
 }
 
 func TestSealRoundTrip(t *testing.T) {
@@ -276,6 +291,64 @@ func TestSealRoundTripWithClusterWide(t *testing.T) {
 
 	if !reflect.DeepEqual(secret.Data, secret2.Data) {
 		t.Errorf("Unsealed secret != original secret: %v != %v", secret, secret2)
+	}
+}
+
+func TestSealRoundTripMLKEM(t *testing.T) {
+	scheme := runtime.NewScheme()
+	codecs := serializer.NewCodecFactory(scheme)
+	utilruntime.Must(SchemeBuilder.AddToScheme(scheme))
+	utilruntime.Must(v1.SchemeBuilder.AddToScheme(scheme))
+
+	key, keys := generateTestMLKEMKey(t, testRand())
+	_, rsaOnlyKeys := testKeyMap(t, &crypto.PrivateKey{RSA: key.RSA})
+
+	secret := v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "myname",
+			Namespace: "myns",
+		},
+		Data: map[string][]byte{
+			"foo": []byte("bar"),
+		},
+		StringData: map[string]string{
+			"baz": "qux",
+		},
+	}
+
+	ssecret, err := NewSealedSecret(codecs, key.Public(), &secret)
+	if err != nil {
+		t.Fatalf("NewSealedSecret returned error: %v", err)
+	}
+	for k, v := range ssecret.Spec.EncryptedData {
+		b, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(b, []byte{0x00, 0x00, 0x02}) {
+			t.Errorf("%s: not an RSA-OAEP + ML-KEM-768 hybrid ciphertext", k)
+		}
+	}
+
+	secret2, err := ssecret.Unseal(codecs, keys)
+	if err != nil {
+		t.Fatalf("Unseal returned error: %v", err)
+	}
+	if got := string(secret2.Data["foo"]); got != "bar" {
+		t.Errorf("foo: got %q, want %q", got, "bar")
+	}
+	if got := string(secret2.Data["baz"]); got != "qux" {
+		t.Errorf("baz: got %q, want %q", got, "qux")
+	}
+
+	if _, err := ssecret.Unseal(codecs, rsaOnlyKeys); err == nil {
+		t.Errorf("Unseal with only the RSA part of the key succeeded")
+	}
+
+	// Moving the sealed secret to another name must still fail.
+	ssecret.SetName("othername")
+	if _, err := ssecret.Unseal(codecs, keys); err == nil {
+		t.Errorf("Unseal with another name succeeded")
 	}
 }
 
@@ -722,7 +795,7 @@ func TestSealMetadataPreservation(t *testing.T) {
 			},
 		}
 
-		ssecret, err := NewSealedSecret(codecs, &key.PublicKey, &secret)
+		ssecret, err := NewSealedSecret(codecs, key.Public(), &secret)
 		if err != nil {
 			t.Fatalf("NewSealedSecret returned error: %v", err)
 		}
@@ -832,7 +905,7 @@ func TestInvalidBase64(t *testing.T) {
 	}
 }
 
-func sealSecret(t *testing.T, secret *v1.Secret, newSealedSecret func(serializer.CodecFactory, *rsa.PublicKey, *v1.Secret) (*SealedSecret, error)) (*SealedSecret, serializer.CodecFactory, map[string]*rsa.PrivateKey) {
+func sealSecret(t *testing.T, secret *v1.Secret, newSealedSecret func(serializer.CodecFactory, *crypto.PublicKey, *v1.Secret) (*SealedSecret, error)) (*SealedSecret, serializer.CodecFactory, map[string]*crypto.PrivateKey) {
 	scheme := runtime.NewScheme()
 	codecs := serializer.NewCodecFactory(scheme)
 
@@ -841,7 +914,7 @@ func sealSecret(t *testing.T, secret *v1.Secret, newSealedSecret func(serializer
 
 	key, keys := generateTestKey(t, testRand(), 2048)
 
-	sealedSecret, err := newSealedSecret(codecs, &key.PublicKey, secret)
+	sealedSecret, err := newSealedSecret(codecs, key.Public(), secret)
 	if err != nil {
 		t.Fatalf("NewSealedSecret returned error: %v", err)
 	}

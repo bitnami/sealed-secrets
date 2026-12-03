@@ -2,10 +2,9 @@ package controller
 
 import (
 	"context"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	certUtil "k8s.io/client-go/util/cert"
-	"k8s.io/client-go/util/keyutil"
 )
 
 // SealedSecretsKeyLabel is that label used to locate active key pairs used to decrypt sealed secrets.
@@ -22,28 +20,28 @@ const SealedSecretsKeyLabel = "sealedsecrets.bitnami.com/sealed-secrets-key"
 
 var (
 	// ErrPrivateKeyNotRSA is returned when the private key is not a valid RSA key.
-	ErrPrivateKeyNotRSA = errors.New("private key is not an RSA key")
+	ErrPrivateKeyNotRSA = crypto.ErrPrivateKeyNotRSA
 )
 
-func generatePrivateKeyAndCert(keySize int, validFor time.Duration, cn string) (*rsa.PrivateKey, *x509.Certificate, error) {
-	return crypto.GeneratePrivateKeyAndCert(keySize, validFor, cn)
+func generatePrivateKeyAndCert(keySize int, withMLKEM bool, validFor time.Duration, cn string) (*crypto.PrivateKey, *x509.Certificate, error) {
+	return crypto.GenerateKeyAndCert(keySize, withMLKEM, validFor, cn)
 }
 
-func readKey(secret *v1.Secret) (*rsa.PrivateKey, []*x509.Certificate, error) {
-	key, err := keyutil.ParsePrivateKeyPEM(secret.Data[v1.TLSPrivateKeyKey])
+// readKey reads a sealing key pair from a key secret. The ML-KEM-768 part of
+// a hybrid key pair is stored as an extra PEM block in tls.key.
+func readKey(secret *v1.Secret) (*crypto.PrivateKey, []*x509.Certificate, error) {
+	key, err := crypto.ParsePrivateKeyPEM(secret.Data[v1.TLSPrivateKeyKey])
 	if err != nil {
 		return nil, nil, err
 	}
-	switch rsaKey := key.(type) {
-	case *rsa.PrivateKey:
-		certs, err := certUtil.ParseCertsPEM(secret.Data[v1.TLSCertKey])
-		if err != nil {
-			return nil, nil, err
-		}
-		return rsaKey, certs, nil
-	default:
-		return nil, nil, ErrPrivateKeyNotRSA
+	certs, err := certUtil.ParseCertsPEM(secret.Data[v1.TLSCertKey])
+	if err != nil {
+		return nil, nil, err
 	}
+	if err := key.CheckCertificate(certs[0]); err != nil {
+		return nil, nil, fmt.Errorf("invalid key pair: %w", err)
+	}
+	return key, certs, nil
 }
 
 type writeKeyOpt func(*writeKeyOpts)
@@ -53,10 +51,15 @@ func writeKeyWithCreationTime(t metav1.Time) writeKeyOpt {
 	return func(opts *writeKeyOpts) { opts.creationTime = t }
 }
 
-func writeKey(ctx context.Context, client kubernetes.Interface, key *rsa.PrivateKey, certs []*x509.Certificate, namespace, krLabel, prefix string, additionalAnnotations string, additionalLabels string, optSetters ...writeKeyOpt) (string, error) {
+func writeKey(ctx context.Context, client kubernetes.Interface, key *crypto.PrivateKey, certs []*x509.Certificate, namespace, krLabel, prefix string, additionalAnnotations string, additionalLabels string, optSetters ...writeKeyOpt) (string, error) {
 	var opts writeKeyOpts
 	for _, o := range optSetters {
 		o(&opts)
+	}
+
+	keybytes, err := crypto.MarshalPrivateKeyPEM(key)
+	if err != nil {
+		return "", err
 	}
 
 	certbytes := []byte{}
@@ -97,7 +100,7 @@ func writeKey(ctx context.Context, client kubernetes.Interface, key *rsa.Private
 			CreationTimestamp: opts.creationTime,
 		},
 		Data: map[string][]byte{
-			v1.TLSPrivateKeyKey: pem.EncodeToMemory(&pem.Block{Type: keyutil.RSAPrivateKeyBlockType, Bytes: x509.MarshalPKCS1PrivateKey(key)}),
+			v1.TLSPrivateKeyKey: keybytes,
 			v1.TLSCertKey:       certbytes,
 		},
 		Type: v1.SecretTypeTLS,

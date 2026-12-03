@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bitnami/sealed-secrets/pkg/crypto"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -49,7 +50,7 @@ func TestInitKeyRegistry(t *testing.T) {
 	client := fake.NewClientset()
 	client.PrependReactor("create", "secrets", generateNameReactor)
 
-	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", "label", 1024, "CertNotBefore")
+	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", "label", 1024, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("initKeyRegistry() returned err: %v", err)
 	}
@@ -69,7 +70,7 @@ func TestInitKeyRegistry(t *testing.T) {
 
 	// Due to limitations of the fake client, we cannot test whether initKeyRegistry is able
 	// to pick up existing keys
-	_, err = initKeyRegistry(ctx, client, rand, "namespace", "prefix", "label", 1024, "CertNotBefore")
+	_, err = initKeyRegistry(ctx, client, rand, "namespace", "prefix", "label", 1024, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("initKeyRegistry() returned err: %v", err)
 	}
@@ -84,7 +85,7 @@ func TestInitKeyRotation(t *testing.T) {
 	client := fake.NewClientset()
 	client.PrependReactor("create", "secrets", generateNameReactor)
 
-	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", "label", 1024, "CertNotBefore")
+	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", "label", 1024, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("initKeyRegistry() returned err: %v", err)
 	}
@@ -125,7 +126,7 @@ func TestInitKeyRotationTick(t *testing.T) {
 	client := fake.NewClientset()
 	client.PrependReactor("create", "secrets", generateNameReactor)
 
-	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", "label", 1024, "CertNotBefore")
+	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", "label", 1024, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("initKeyRegistry() returned err: %v", err)
 	}
@@ -173,14 +174,14 @@ func TestReuseKey(t *testing.T) {
 	client := fake.NewClientset()
 	client.PrependReactor("create", "secrets", generateNameReactor)
 
-	_, err = writeKey(ctx, client, key, []*x509.Certificate{cert}, "namespace", SealedSecretsKeyLabel, "prefix", "", "")
+	_, err = writeKey(ctx, client, &crypto.PrivateKey{RSA: key}, []*x509.Certificate{cert}, "namespace", SealedSecretsKeyLabel, "prefix", "", "")
 	if err != nil {
 		t.Errorf("writeKey() failed with: %v", err)
 	}
 
 	client.ClearActions()
 
-	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", SealedSecretsKeyLabel, 1024, "CertNotBefore")
+	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", SealedSecretsKeyLabel, 1024, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("initKeyRegistry() returned err: %v", err)
 	}
@@ -222,12 +223,12 @@ func TestRenewStaleKey(t *testing.T) {
 	client := fake.NewClientset()
 	client.PrependReactor("create", "secrets", generateNameReactor)
 
-	_, err = writeKey(ctx, client, key, []*x509.Certificate{cert}, "namespace", SealedSecretsKeyLabel, "prefix", "", "")
+	_, err = writeKey(ctx, client, &crypto.PrivateKey{RSA: key}, []*x509.Certificate{cert}, "namespace", SealedSecretsKeyLabel, "prefix", "", "")
 	if err != nil {
 		t.Errorf("writeKey() failed with: %v", err)
 	}
 
-	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", SealedSecretsKeyLabel, 1024, "CertNotBefore")
+	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", SealedSecretsKeyLabel, 1024, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("initKeyRegistry() returned err: %v", err)
 	}
@@ -278,13 +279,13 @@ func TestKeyCutoff(t *testing.T) {
 	client := fake.NewClientset()
 	client.PrependReactor("create", "secrets", generateNameReactor)
 
-	_, err = writeKey(ctx, client, key, []*x509.Certificate{cert}, "namespace", SealedSecretsKeyLabel, "prefix", "", "",
+	_, err = writeKey(ctx, client, &crypto.PrivateKey{RSA: key}, []*x509.Certificate{cert}, "namespace", SealedSecretsKeyLabel, "prefix", "", "",
 		writeKeyWithCreationTime(metav1.NewTime(time.Now().Add(-oldAge))))
 	if err != nil {
 		t.Errorf("writeKey() failed with: %v", err)
 	}
 
-	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", SealedSecretsKeyLabel, 1024, "CertNotBefore")
+	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", SealedSecretsKeyLabel, 1024, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("initKeyRegistry() returned err: %v", err)
 	}
@@ -351,7 +352,7 @@ func TestLegacySecret(t *testing.T) {
 
 	client.ClearActions()
 
-	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", SealedSecretsKeyLabel, 1024, "CertNotBefore")
+	registry, err := initKeyRegistry(ctx, client, rand, "namespace", "prefix", SealedSecretsKeyLabel, 1024, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("initKeyRegistry() returned err: %v", err)
 	}
@@ -364,5 +365,58 @@ func TestLegacySecret(t *testing.T) {
 	}
 	if hasAction(client, "create", "secrets") {
 		t.Errorf("initKeyRenewal() should not create a new secret when one already exist and rotation is deactivated")
+	}
+}
+
+func TestGenerateMLKEMKey(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewClientset()
+	client.PrependReactor("create", "secrets", generateNameReactor)
+
+	registry, err := initKeyRegistry(ctx, client, testRand(), "namespace", "prefix", SealedSecretsKeyLabel, 2048, true, "CertNotBefore")
+	if err != nil {
+		t.Fatalf("initKeyRegistry() returned err: %v", err)
+	}
+	if _, err := registry.generateKey(ctx, time.Hour, "my-cn", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	action := findAction(client, "create", "secrets")
+	if action == nil {
+		t.Fatal("no key secret was created")
+	}
+	secret := action.(ktesting.CreateAction).GetObject().(*v1.Secret)
+
+	key, certs, err := readKey(secret)
+	if err != nil {
+		t.Fatalf("readKey() returned err: %v", err)
+	}
+	if key.MLKEM == nil {
+		t.Fatal("generated key has no ML-KEM-768 part")
+	}
+	pubKey, err := crypto.PublicKeyFromCertificate(certs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pubKey.MLKEM == nil {
+		t.Fatal("certificate of the generated key carries no ML-KEM-768 key")
+	}
+
+	latest, err := registry.latestPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !latest.RSA.Equal(key.RSA) || latest.MLKEM == nil || string(latest.MLKEM.Bytes()) != string(key.MLKEM.Bytes()) {
+		t.Errorf("registered key does not match the stored key")
+	}
+
+	// Releases without ML-KEM support must still load the RSA key, for
+	// instance after a rollback.
+	legacyKey, err := keyutil.ParsePrivateKeyPEM(secret.Data[v1.TLSPrivateKeyKey])
+	if err != nil {
+		t.Fatalf("keyutil.ParsePrivateKeyPEM() returned err: %v", err)
+	}
+	if rsaKey, ok := legacyKey.(*rsa.PrivateKey); !ok || !rsaKey.Equal(key.RSA) {
+		t.Errorf("keyutil.ParsePrivateKeyPEM() did not return the RSA key")
 	}
 }

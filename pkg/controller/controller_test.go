@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"sync"
@@ -232,13 +233,23 @@ func TestSyncedSecretWithErrorSendsUpdate(t *testing.T) {
 	}
 }
 
+// testPublicKey returns the sealing public key in cert, the way kubeseal reads it.
+func testPublicKey(t *testing.T, cert *x509.Certificate) *crypto.PublicKey {
+	t.Helper()
+	pubKey, err := crypto.PublicKeyFromCertificate(cert)
+	if err != nil {
+		t.Fatalf("error reading public key from certificate: %v", err)
+	}
+	return pubKey
+}
+
 func testKeyRegister(t *testing.T, ctx context.Context, clientset kubernetes.Interface, ns string) *KeyRegistry {
 	t.Helper()
 
 	keyLabel := SealedSecretsKeyLabel
 	prefix := "test-keys"
 	testKeySize := 4096
-	keyRegistry, err := initKeyRegistry(ctx, clientset, rand.Reader, ns, prefix, keyLabel, testKeySize, "CertNotBefore")
+	keyRegistry, err := initKeyRegistry(ctx, clientset, rand.Reader, ns, prefix, keyLabel, testKeySize, false, "CertNotBefore")
 	if err != nil {
 		t.Fatalf("failed to provision key registry: %v", err)
 	}
@@ -307,7 +318,7 @@ func TestRotate(t *testing.T) {
 		t.Fatalf("error getting certificate: %v", err)
 	}
 
-	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, cert.PublicKey.(*rsa.PublicKey), secret)
+	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, testPublicKey(t, cert), secret)
 	if err != nil {
 		t.Fatalf("error creating sealed secrets: %v", err)
 	}
@@ -329,6 +340,85 @@ func TestRotate(t *testing.T) {
 	if string(got) == string(data) {
 		t.Fatalf("got %v want %v", string(got), string(data))
 	}
+}
+
+// TestRotateUpgradesToMLKEMHybrid checks that re-encrypting a secret sealed
+// with RSA-OAEP only, once the latest key has an ML-KEM-768 part, produces
+// hybrid ciphertexts. This is how existing sealed secrets are migrated.
+func TestRotateUpgradesToMLKEMHybrid(t *testing.T) {
+	ctx := context.Background()
+	clientset := fake.NewClientset()
+	ssc := ssfake.NewSimpleClientset()
+	keyRegistry, err := initKeyRegistry(ctx, clientset, rand.Reader, "some-namespace", "test-keys", SealedSecretsKeyLabel, 2048, true, "CertNotBefore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keyRegistry.generateKey(ctx, time.Hour, "my-cn", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	controller, err := prepareController(clientset, "some-namespace", "some-key-namespace", nil, &Flags{}, ssc, keyRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cert, err := keyRegistry.getCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubKey := testPublicKey(t, cert)
+	if pubKey.MLKEM == nil {
+		t.Fatal("certificate carries no ML-KEM-768 key")
+	}
+
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "ss", Namespace: "default"},
+		Data:       map[string][]byte{"password": []byte("temporal")},
+	}
+	// Seal like a kubeseal release without ML-KEM support: RSA-OAEP only.
+	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, &crypto.PublicKey{RSA: pubKey.RSA}, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isMLKEMHybrid(t, ssecret.Spec.EncryptedData["password"]) {
+		t.Fatal("RSA-only sealing produced a hybrid ciphertext")
+	}
+	enc, err := prettyEncoder(scheme.Codecs, runtime.ContentTypeYAML, ssv1alpha1.SchemeGroupVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := runtime.Encode(enc, ssecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := controller.Rotate(data)
+	if err != nil {
+		t.Fatalf("Rotate() returned err: %v", err)
+	}
+	var rotated ssv1alpha1.SealedSecret
+	if err := json.Unmarshal(out, &rotated); err != nil {
+		t.Fatal(err)
+	}
+	if !isMLKEMHybrid(t, rotated.Spec.EncryptedData["password"]) {
+		t.Errorf("rotated ciphertext is not an RSA-OAEP + ML-KEM-768 hybrid ciphertext")
+	}
+
+	unsealed, err := controller.attemptUnseal(&rotated)
+	if err != nil {
+		t.Fatalf("unsealing the rotated secret: %v", err)
+	}
+	if got := string(unsealed.Data["password"]); got != "temporal" {
+		t.Errorf("got %q, want %q", got, "temporal")
+	}
+}
+
+func isMLKEMHybrid(t *testing.T, value string) bool {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(b) > 3 && b[0] == 0x00 && b[1] == 0x00 && b[2] == 0x02
 }
 
 func TestRotateKeepScope(t *testing.T) {
@@ -378,7 +468,7 @@ func TestRotateKeepScope(t *testing.T) {
 		t.Fatalf("error getting certificate: %v", err)
 	}
 
-	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, cert.PublicKey.(*rsa.PublicKey), secret)
+	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, testPublicKey(t, cert), secret)
 	if err != nil {
 		t.Fatalf("error creating sealed secrets: %v", err)
 	}
@@ -449,7 +539,7 @@ func TestAttemptUnsealIgnoresTemplate(t *testing.T) {
 		t.Fatalf("error getting certificate: %v", err)
 	}
 
-	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, cert.PublicKey.(*rsa.PublicKey), secret)
+	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, testPublicKey(t, cert), secret)
 	if err != nil {
 		t.Fatalf("error creating sealed secrets: %v", err)
 	}
@@ -540,7 +630,7 @@ func TestRotateIgnoresTemplate(t *testing.T) {
 		t.Fatalf("error getting certificate: %v", err)
 	}
 
-	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, cert.PublicKey.(*rsa.PublicKey), secret)
+	ssecret, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, testPublicKey(t, cert), secret)
 	if err != nil {
 		t.Fatalf("error creating sealed secrets: %v", err)
 	}
@@ -643,7 +733,7 @@ func TestWatchKeySecretsDynamicDetection(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	keyRegistry := NewKeyRegistry(clientset, "ns", "prefix", SealedSecretsKeyLabel, 2048)
+	keyRegistry := NewKeyRegistry(clientset, "ns", "prefix", SealedSecretsKeyLabel, 2048, false)
 
 	informerFactory := informers.NewSharedInformerFactory(clientset, 0)
 	kInformer, err := watchKeySecrets(informerFactory, keyRegistry, "CertNotBefore")
@@ -660,7 +750,7 @@ func TestWatchKeySecretsDynamicDetection(t *testing.T) {
 	}
 
 	// 1. Generate key and write secret
-	key1, cert1, err := generatePrivateKeyAndCert(2048, time.Hour, "cn1")
+	key1, cert1, err := generatePrivateKeyAndCert(2048, false, time.Hour, "cn1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,15 +760,15 @@ func TestWatchKeySecretsDynamicDetection(t *testing.T) {
 	}
 
 	// Wait for informer to pick it up
-	var latest *rsa.PrivateKey
+	var latest *crypto.PrivateKey
 	for i := 0; i < 20; i++ {
 		latest, err = keyRegistry.latestPrivateKey()
-		if err == nil && latest != nil && latest.Equal(key1) {
+		if err == nil && latest != nil && latest.RSA.Equal(key1.RSA) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if latest == nil || !latest.Equal(key1) {
+	if latest == nil || !latest.RSA.Equal(key1.RSA) {
 		t.Fatalf("expected keyRegistry to pick up newly added key secret %s", secName1)
 	}
 
@@ -691,19 +781,19 @@ func TestWatchKeySecretsDynamicDetection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secName2, err := writeKey(ctx, clientset, key2, []*x509.Certificate{cert2}, "ns", SealedSecretsKeyLabel, "prefix-", "", "")
+	secName2, err := writeKey(ctx, clientset, &crypto.PrivateKey{RSA: key2}, []*x509.Certificate{cert2}, "ns", SealedSecretsKeyLabel, "prefix-", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for i := 0; i < 20; i++ {
 		latest, err = keyRegistry.latestPrivateKey()
-		if err == nil && latest != nil && latest.Equal(key2) {
+		if err == nil && latest != nil && latest.RSA.Equal(key2) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if latest == nil || !latest.Equal(key2) {
+	if latest == nil || !latest.RSA.Equal(key2) {
 		t.Fatalf("expected keyRegistry to pick up updated key secret %s", secName2)
 	}
 
@@ -715,12 +805,12 @@ func TestWatchKeySecretsDynamicDetection(t *testing.T) {
 
 	for i := 0; i < 20; i++ {
 		latest, err = keyRegistry.latestPrivateKey()
-		if err == nil && latest != nil && latest.Equal(key1) {
+		if err == nil && latest != nil && latest.RSA.Equal(key1.RSA) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if latest == nil || !latest.Equal(key1) {
+	if latest == nil || !latest.RSA.Equal(key1.RSA) {
 		t.Fatalf("expected keyRegistry to fallback to key1 after key2 deletion, got: %v", latest)
 	}
 }

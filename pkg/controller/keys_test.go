@@ -68,12 +68,43 @@ func TestReadKey(t *testing.T) {
 	// PrecomputedValues with unexported sync/once state that differs between a
 	// freshly generated key and one re-parsed from PEM, which made this test
 	// flaky under CI (see #1903).
-	if !key.Equal(key2) {
+	if !key.Equal(key2.RSA) {
 		t.Errorf("Extracted key != original key")
 	}
 
 	if len(cert2) == 0 || !cert.Equal(cert2[0]) {
 		t.Errorf("Extracted cert != original cert")
+	}
+}
+
+func TestReadKeyRejectsMismatchedMLKEMCertificate(t *testing.T) {
+	key, _, err := crypto.GenerateKeyAndCert(2048, true, time.Hour, "testcn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same RSA key, but the certificate advertises another ML-KEM-768 key.
+	other, _, err := crypto.GenerateKeyAndCert(2048, true, time.Hour, "testcn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.RSA = key.RSA
+	cert, err := crypto.NewCertificate(testRand(), other, time.Now(), time.Hour, "testcn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := crypto.MarshalPrivateKeyPEM(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secret := v1.Secret{
+		Data: map[string][]byte{
+			v1.TLSPrivateKeyKey: keyPEM,
+			v1.TLSCertKey:       pem.EncodeToMemory(&pem.Block{Type: certUtil.CertificateBlockType, Bytes: cert.Raw}),
+		},
+	}
+	if _, _, err := readKey(&secret); err == nil {
+		t.Errorf("readKey() accepted a certificate whose ML-KEM-768 key does not match the private key")
 	}
 }
 
@@ -97,7 +128,7 @@ func TestWriteKey(t *testing.T) {
 	myKey := "mykey"
 	additionalAnnotations := "testAnnotation1=additional.annotation,test.annotation.2=test/2"
 	additionalLabels := "testLabel1=additional.label,test.label.2=test/2"
-	_, err = writeKey(ctx, client, key, []*x509.Certificate{cert}, namespace, defaultLabel, myKey, additionalAnnotations, additionalLabels)
+	_, err = writeKey(ctx, client, &crypto.PrivateKey{RSA: key}, []*x509.Certificate{cert}, namespace, defaultLabel, myKey, additionalAnnotations, additionalLabels)
 	if err != nil {
 		t.Errorf("writeKey() failed with: %v", err)
 	}

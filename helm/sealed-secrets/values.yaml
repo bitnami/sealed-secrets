@@ -88,6 +88,14 @@ keyttl: ""
 ## keycutofftime: "Mon, 14 Oct 2024 21:45:30 +0200"
 ##
 keycutofftime: ""
+## @param keymlkem Generate new sealing keys as hybrid RSA + ML-KEM-768 (post-quantum) keys. Existing keys are not changed
+## Secrets sealed with a hybrid key stay confidential unless both RSA-OAEP and ML-KEM-768 (FIPS 203) are broken.
+## Requires a controller image that supports the --key-mlkem flag.
+## Controller versions without ML-KEM support cannot decrypt them, so do not roll back the controller after enabling it.
+## Combine with keycutofftime to generate a hybrid key right away, and see the "Post-quantum hybrid keys" section of the
+## Sealed Secrets README for the migration steps.
+##
+keymlkem: false
 ## @param rateLimit Number of allowed sustained request per second for verify endpoint
 ##
 rateLimit: ""

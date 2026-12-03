@@ -3,11 +3,11 @@ package crypto
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/mlkem"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 
 	"golang.org/x/crypto/ssh"
@@ -20,6 +20,41 @@ const (
 // ErrTooShort indicates the provided data is too short to be valid.
 var ErrTooShort = errors.New("SealedSecret data is too short")
 
+// errNoKey is returned when none of the available private keys can decrypt a ciphertext.
+var errNoKey = errors.New("no key could decrypt secret")
+
+// PublicKey is the public half of a sealing key pair.
+//
+// RSA is always set. MLKEM is set when the key pair also carries an
+// ML-KEM-768 (FIPS 203) key; Encrypt then produces post-quantum hybrid
+// ciphertexts instead of RSA-OAEP only ones.
+type PublicKey struct {
+	RSA   *rsa.PublicKey
+	MLKEM *mlkem.EncapsulationKey768
+}
+
+// PrivateKey is a sealing key pair: an RSA key, optionally paired with an
+// ML-KEM-768 (FIPS 203) key.
+type PrivateKey struct {
+	RSA   *rsa.PrivateKey
+	MLKEM *mlkem.DecapsulationKey768
+}
+
+// Public returns the public half of the key pair.
+func (k *PrivateKey) Public() *PublicKey {
+	pub := &PublicKey{RSA: &k.RSA.PublicKey}
+	if k.MLKEM != nil {
+		pub.MLKEM = k.MLKEM.EncapsulationKey()
+	}
+	return pub
+}
+
+// Fingerprint returns the fingerprint identifying the key pair, which is
+// the fingerprint of its RSA public key.
+func (k *PrivateKey) Fingerprint() (string, error) {
+	return PublicKeyFingerprint(&k.RSA.PublicKey)
+}
+
 // PublicKeyFingerprint returns a fingerprint for a public key.
 func PublicKeyFingerprint(rp *rsa.PublicKey) (string, error) {
 	sp, err := ssh.NewPublicKey(rp)
@@ -27,6 +62,49 @@ func PublicKeyFingerprint(rp *rsa.PublicKey) (string, error) {
 		return "", err
 	}
 	return ssh.FingerprintSHA256(sp), nil
+}
+
+// Encrypt encrypts plaintext for pubKey.
+//
+// If pubKey carries an ML-KEM-768 key, the output uses the versioned hybrid
+// RSA-OAEP + ML-KEM-768 format (see docs/developer/crypto.md). Otherwise it
+// uses the original RSA-OAEP format produced by HybridEncrypt.
+func Encrypt(rnd io.Reader, pubKey *PublicKey, plaintext, label []byte) ([]byte, error) {
+	if pubKey.MLKEM == nil {
+		return HybridEncrypt(rnd, pubKey.RSA, plaintext, label)
+	}
+	return encryptMLKEMHybrid(rnd, pubKey, plaintext, label)
+}
+
+// Decrypt decrypts a ciphertext produced by Encrypt or HybridEncrypt.
+// The private keys map has a fingerprint of each public key as the map key.
+//
+// Ciphertexts in the hybrid RSA-OAEP + ML-KEM-768 format are only ever
+// decrypted through the hybrid path, with keys that have an ML-KEM-768 part.
+func Decrypt(rnd io.Reader, privKeys map[string]*PrivateKey, ciphertext, label []byte) ([]byte, error) {
+	if !isVersionedEnvelope(ciphertext) {
+		// TODO(mkm): use the key fingerprint encoded in ciphertext (if present) instead of trying all the possible keys
+		for _, privKey := range privKeys {
+			if secret, err := singleDecrypt(rnd, privKey.RSA, ciphertext, label); err == nil {
+				return secret, nil
+			}
+		}
+		return nil, errNoKey
+	}
+
+	env, err := parseMLKEMHybridEnvelope(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	for _, privKey := range privKeys {
+		if privKey.MLKEM == nil {
+			continue
+		}
+		if secret, err := env.open(rnd, privKey, label); err == nil {
+			return secret, nil
+		}
+	}
+	return nil, errNoKey
 }
 
 // HybridEncrypt performs a regular AES-GCM + RSA-OAEP encryption.
@@ -75,14 +153,19 @@ func HybridEncrypt(rnd io.Reader, pubKey *rsa.PublicKey, plaintext, label []byte
 
 // HybridDecrypt performs a regular AES-GCM + RSA-OAEP decryption.
 // The private keys map has a fingerprint of each public key as the map key.
+//
+// HybridDecrypt only handles RSA-OAEP ciphertexts; use Decrypt to also
+// handle the hybrid RSA-OAEP + ML-KEM-768 format.
 func HybridDecrypt(rnd io.Reader, privKeys map[string]*rsa.PrivateKey, ciphertext, label []byte) ([]byte, error) {
-	// TODO(mkm): use the key fingerprint encoded in ciphertext (if present) instead of trying all the possible keys
-	for _, privKey := range privKeys {
-		if secret, err := singleDecrypt(rnd, privKey, ciphertext, label); err == nil {
-			return secret, nil
-		}
+	keys := make(map[string]*PrivateKey, len(privKeys))
+	for fp, k := range privKeys {
+		keys[fp] = &PrivateKey{RSA: k}
 	}
-	return nil, fmt.Errorf("no key could decrypt secret")
+	secret, err := Decrypt(rnd, keys, ciphertext, label)
+	if err != nil {
+		return nil, errNoKey
+	}
+	return secret, nil
 }
 
 // singleDecrypt performs a regular AES-GCM + RSA-OAEP decryption.
