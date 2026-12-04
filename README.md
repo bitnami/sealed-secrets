@@ -677,6 +677,8 @@ start sealing your new rotated secrets, otherwise you'll be giving attackers acc
 
 A key can be generated early by passing the current timestamp to the controller into a flag called `--key-cutoff-time` or an env var called `SEALED_SECRETS_KEY_CUTOFF_TIME`. The expected format is RFC1123, you can generate it with the `date -R` unix command.
 
+The controller only creates a new key if the most recent existing key was created _before_ the cutoff time. Pass the current time (or any time later than the latest key's creation) to force a renewal; an older cutoff time has no effect because the latest key is already newer than it.
+
 ### Common misconceptions about key renewal
 
 Sealed secrets sealing keys are not access control keys (e.g. a password). They are more like the GPG key you might use to read encrypted mail sent to you. Let's continue with the email analogy for a bit:
