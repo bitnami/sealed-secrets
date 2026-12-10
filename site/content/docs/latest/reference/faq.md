@@ -84,6 +84,20 @@ export SEALED_SECRETS_CONTROLLER_NAMESPACE=sealed-secrets
 kubeseal <mysecret.json >mysealedsecret.json
 ```
 
+If the controller does not use the default name `sealed-secrets-controller` (for example when it was installed with the
+Helm chart), set the controller name the same way, with `--controller-name <name>` or the environment variable
+`SEALED_SECRETS_CONTROLLER_NAME`:
+
+```shell
+export SEALED_SECRETS_CONTROLLER_NAMESPACE=sealed-secrets
+export SEALED_SECRETS_CONTROLLER_NAME=sealed-secrets
+kubeseal <mysecret.json >mysealedsecret.json
+```
+
+This works for every `kubeseal` flag: the environment variable name is `SEALED_SECRETS_` followed by the flag name in
+upper case, with dashes replaced by underscores (for example `--controller-name` becomes `SEALED_SECRETS_CONTROLLER_NAME`
+and `--cert` becomes `SEALED_SECRETS_CERT`). A flag passed on the command line takes precedence over its environment variable.
+
 ## How to verify the images?
 
 Our images are being signed using [cosign](https://github.com/sigstore/cosign). The signatures have been saved in our [GitHub Container Registry](https://ghcr.io/bitnami/sealed-secrets-controller/signs).
