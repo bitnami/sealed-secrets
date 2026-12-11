@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -93,6 +94,23 @@ func tmpfile(t *testing.T, contents []byte) string {
 		t.Fatalf("Failed to close tempfile: %v", err)
 	}
 	return f.Name()
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestResourceOutputReturnsWriteError(t *testing.T) {
+	for _, format := range []string{"json", "yaml"} {
+		t.Run(format, func(t *testing.T) {
+			err := resourceOutput(failingWriter{}, format, scheme.Codecs, v1.SchemeGroupVersion, &v1.Secret{})
+			if !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("resourceOutput returned %v, want %v", err, io.ErrClosedPipe)
+			}
+		})
+	}
 }
 
 func TestParseKey(t *testing.T) {

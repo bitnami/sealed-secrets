@@ -395,7 +395,9 @@ func resourceOutput(out io.Writer, outputFormat string, codecs runtimeserializer
 		contentType = runtime.ContentTypeJSON
 	case "yaml":
 		contentType = runtime.ContentTypeYAML
-		fmt.Fprint(out, "---\n")
+		if _, err := fmt.Fprint(out, "---\n"); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported output format: %s", outputFormat)
 	}
@@ -407,10 +409,13 @@ func resourceOutput(out io.Writer, outputFormat string, codecs runtimeserializer
 	if err != nil {
 		return err
 	}
-	_, _ = out.Write(buf)
+	if _, err := out.Write(buf); err != nil {
+		return err
+	}
 
 	if contentType == runtime.ContentTypeJSON {
-		fmt.Fprint(out, "\n")
+		_, err := fmt.Fprint(out, "\n")
+		return err
 	}
 	return nil
 }
