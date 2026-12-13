@@ -118,6 +118,34 @@ func testClientConfig() clientcmd.ClientConfig {
 
 /* repeated from main here... ENDs */
 
+func TestOpenCertURIInsecureSkipTLSVerify(t *testing.T) {
+	ctx := context.Background()
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, testCert)
+	}))
+	defer s.Close()
+
+	// The test server uses a self-signed certificate, so fetching the cert must
+	// fail unless TLS verification is explicitly disabled.
+	if _, err := OpenCert(ctx, &mockClientConfig{}, "default", "controller", s.URL, false); err == nil {
+		t.Fatalf("expected an error fetching a cert from a server with an untrusted certificate")
+	}
+
+	f, err := OpenCert(ctx, &mockClientConfig{}, "default", "controller", s.URL, true)
+	if err != nil {
+		t.Fatalf("Error fetching cert with --insecure-skip-tls-verify: %v", err)
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatalf("Error reading fetched cert: %v", err)
+	}
+	if string(data) != testCert {
+		t.Errorf("got: %q, want: %q", data, testCert)
+	}
+}
+
 func TestOpenCertFile(t *testing.T) {
 	ctx := context.Background()
 	clientConfig := testClientConfig()
@@ -139,7 +167,7 @@ func TestOpenCertFile(t *testing.T) {
 	}
 
 	for _, certURL := range testCases {
-		f, err := OpenCert(ctx, clientConfig, controllerNs, controllerName, certURL)
+		f, err := OpenCert(ctx, clientConfig, controllerNs, controllerName, certURL, false)
 		if err != nil {
 			t.Fatalf("Error reading test cert file: %v", err)
 		}
@@ -819,7 +847,7 @@ func sealTestItem(certFilename, secretNS, secretName, secretValue string, scope 
 	clientConfig := testClientConfig()
 	controllerNs := "default"
 	controllerName := "controller"
-	f, err := OpenCert(ctx, clientConfig, controllerNs, controllerName, certFilename)
+	f, err := OpenCert(ctx, clientConfig, controllerNs, controllerName, certFilename, false)
 	if err != nil {
 		return "", err
 	}
