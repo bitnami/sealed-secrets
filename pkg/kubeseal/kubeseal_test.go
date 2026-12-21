@@ -155,6 +155,34 @@ func TestOpenCertFile(t *testing.T) {
 	}
 }
 
+func TestOpenCertURLInsecureSkipTLSVerify(t *testing.T) {
+	ctx := context.Background()
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, testCert)
+	}))
+	defer s.Close()
+	certURL := s.URL + "/v1/cert.pem"
+
+	// Without --insecure-skip-tls-verify the self-signed server certificate must be rejected.
+	if _, err := OpenCert(ctx, &mockClientConfig{}, "default", "controller", certURL); err == nil {
+		t.Fatalf("expected TLS verification error fetching %q", certURL)
+	}
+
+	f, err := OpenCert(ctx, &mockClientConfig{insecure: true}, "default", "controller", certURL)
+	if err != nil {
+		t.Fatalf("Error fetching cert with insecure-skip-tls-verify: %v", err)
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatalf("Error reading cert: %v", err)
+	}
+	if string(data) != testCert {
+		t.Errorf("Read incorrect data from cert URL")
+	}
+}
+
 func TestSealWithMultiDocSecrets(t *testing.T) {
 	key, err := ParseKey(strings.NewReader(testCert))
 	if err != nil {
@@ -1108,6 +1136,7 @@ func TestNamespaceMismatchValidation(t *testing.T) {
 type mockClientConfig struct {
 	namespace    string
 	namespaceSet bool
+	insecure     bool
 }
 
 func (m *mockClientConfig) Namespace() (string, bool, error) {
@@ -1115,7 +1144,7 @@ func (m *mockClientConfig) Namespace() (string, bool, error) {
 }
 
 func (m *mockClientConfig) ClientConfig() (*rest.Config, error) {
-	return &rest.Config{}, nil
+	return &rest.Config{TLSClientConfig: rest.TLSClientConfig{Insecure: m.insecure}}, nil
 }
 
 func (m *mockClientConfig) ConfigAccess() clientcmd.ConfigAccess {
