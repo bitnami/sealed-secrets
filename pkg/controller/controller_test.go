@@ -891,3 +891,300 @@ func TestSecretDeleteQueuesOwningSealedSecret(t *testing.T) {
 		})
 	}
 }
+
+func newTestSealedSecretSpec() ssv1alpha1.SealedSecretSpec {
+	return ssv1alpha1.SealedSecretSpec{
+		EncryptedData: ssv1alpha1.SealedSecretEncryptedData{"password": "ciphertext"},
+	}
+}
+
+func TestSealedSecretChanged(t *testing.T) {
+	base := &ssv1alpha1.SealedSecret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "db", Generation: 1},
+		Spec:       newTestSealedSecretSpec(),
+	}
+	tests := []struct {
+		name   string
+		modify func(s *ssv1alpha1.SealedSecret)
+		want   bool
+	}{
+		{name: "no change", modify: func(s *ssv1alpha1.SealedSecret) {}, want: false},
+		{name: "spec change", modify: func(s *ssv1alpha1.SealedSecret) {
+			s.Spec.EncryptedData["password"] = "other"
+		}, want: true},
+		{name: "generation bumped, decoded spec identical", modify: func(s *ssv1alpha1.SealedSecret) {
+			s.Generation = 2
+		}, want: true},
+		{name: "status-only update, same generation", modify: func(s *ssv1alpha1.SealedSecret) {
+			s.ResourceVersion = "2"
+			s.Status = &ssv1alpha1.SealedSecretStatus{ObservedGeneration: 1}
+		}, want: false},
+		{name: "metadata-only update, same generation", modify: func(s *ssv1alpha1.SealedSecret) {
+			s.ResourceVersion = "2"
+			s.Labels = map[string]string{"argocd.argoproj.io/instance": "app"}
+		}, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldObj := base.DeepCopy()
+			updated := base.DeepCopy()
+			tc.modify(updated)
+			if got := sealedSecretChanged(oldObj, updated); got != tc.want {
+				t.Errorf("sealedSecretChanged() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSealedSecretUpdateHandler(t *testing.T) {
+	base := newTestSealedSecret("ns", "db")
+	base.Generation = 1
+	base.Spec = newTestSealedSecretSpec()
+
+	tests := []struct {
+		name    string
+		modify  func(s *ssv1alpha1.SealedSecret)
+		wantKey string
+	}{
+		{
+			name:    "generation bumped with identical decoded spec is queued",
+			modify:  func(s *ssv1alpha1.SealedSecret) { s.Generation = 2 },
+			wantKey: "ns/db",
+		},
+		{
+			name:    "spec change is queued",
+			modify:  func(s *ssv1alpha1.SealedSecret) { s.Spec.EncryptedData["password"] = "other" },
+			wantKey: "ns/db",
+		},
+		{
+			name:   "metadata-only update with same generation is suppressed",
+			modify: func(s *ssv1alpha1.SealedSecret) { s.Labels = map[string]string{"a": "b"} },
+		},
+		{
+			name:   "status-only update with same generation is suppressed",
+			modify: func(s *ssv1alpha1.SealedSecret) { s.Status = &ssv1alpha1.SealedSecretStatus{ObservedGeneration: 1} },
+		},
+		{
+			name:   "periodic resync of an identical object is suppressed",
+			modify: func(s *ssv1alpha1.SealedSecret) {},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			queue := newTestQueue(t)
+			handlers := sealedSecretEventHandlers(queue)
+
+			oldObj := base.DeepCopy()
+			newObj := base.DeepCopy()
+			tc.modify(newObj)
+
+			handlers.OnUpdate(oldObj, newObj)
+
+			if tc.wantKey == "" {
+				if got := queue.Len(); got != 0 {
+					t.Fatalf("expected no queued item, got %d", got)
+				}
+				return
+			}
+			if got := queue.Len(); got != 1 {
+				t.Fatalf("expected 1 queued item, got %d", got)
+			}
+			if key, _ := queue.Get(); key != tc.wantKey {
+				t.Errorf("expected key %s, got %q", tc.wantKey, key)
+			}
+		})
+	}
+}
+
+// unsealableSealedSecret returns a SealedSecret that the controller can decrypt
+// with keyRegistry, already Synced at generation 1 with a generation bump to 2
+// that leaves the decoded spec identical.
+func unsealableSealedSecret(t *testing.T, keyRegistry *KeyRegistry, ns string) *ssv1alpha1.SealedSecret {
+	t.Helper()
+
+	if _, err := keyRegistry.generateKey(context.Background(), time.Hour, "my-cn", "", ""); err != nil {
+		t.Fatalf("failed to generate a key: %v", err)
+	}
+	cert, err := keyRegistry.getCert()
+	if err != nil {
+		t.Fatalf("error getting certificate: %v", err)
+	}
+	secret := &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: ns},
+		Data:       map[string][]byte{"password": []byte("s3cr3t")},
+	}
+	ss, err := ssv1alpha1.NewSealedSecret(scheme.Codecs, cert.PublicKey.(*rsa.PublicKey), secret)
+	if err != nil {
+		t.Fatalf("error creating sealed secret: %v", err)
+	}
+	ss.TypeMeta = metav1.TypeMeta{APIVersion: ssv1alpha1.SchemeGroupVersion.String(), Kind: "SealedSecret"}
+	ss.UID = "ss-uid"
+	// The API server bumped the generation for an update that decodes to the same
+	// spec, while the SealedSecret was already Synced at generation 1.
+	ss.Generation = 2
+	ss.Status = &ssv1alpha1.SealedSecretStatus{
+		ObservedGeneration: 1,
+		Conditions: []ssv1alpha1.SealedSecretCondition{
+			{Type: ssv1alpha1.SealedSecretSynced, Status: corev1.ConditionTrue},
+		},
+	}
+	return ss
+}
+
+func setupGenerationBumpController(t *testing.T, updateStatus bool) (*Controller, *ssfake.Clientset, *fake.Clientset, *ssv1alpha1.SealedSecret) {
+	t.Helper()
+
+	ctx := context.Background()
+	ns := "some-namespace"
+	keyNs := "some-key-namespace"
+
+	clientset := fake.NewClientset()
+	keyRegistry := testKeyRegister(t, ctx, clientset, ns)
+	ss := unsealableSealedSecret(t, keyRegistry, ns)
+
+	// Seed the target Secret already unsealed at generation 1 so the test matches
+	// an already-synced SealedSecret receiving a generation-only bump.
+	existingSecret, err := attemptUnseal(ss, keyRegistry)
+	if err != nil {
+		t.Fatalf("failed to unseal initial secret: %v", err)
+	}
+	if _, err := clientset.CoreV1().Secrets(ns).Create(ctx, existingSecret, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to seed existing secret: %v", err)
+	}
+	clientset.ClearActions()
+
+	ssc := ssfake.NewSimpleClientset(ss)
+	controller, err := prepareController(clientset, ns, keyNs, nil, &Flags{SkipRecreate: false}, ssc, keyRegistry)
+	if err != nil {
+		t.Fatalf("err %v want %v", err, nil)
+	}
+	t.Cleanup(controller.queue.ShutDown)
+	controller.updateStatus = updateStatus
+
+	// Seed the informer indexer directly. Running the informer would also deliver
+	// the initial list through AddFunc and enqueue the object, masking whether the
+	// update event itself queues it.
+	if err := controller.ssInformer.GetIndexer().Add(ss); err != nil {
+		t.Fatalf("failed to seed the informer indexer: %v", err)
+	}
+
+	return controller, ssc, clientset, ss
+}
+
+// runGenerationBumpUpdate sets up a controller holding an already-synced
+// SealedSecret whose generation was bumped without a decoded spec change, feeds
+// the corresponding update event and processes it. It returns the
+// observedGeneration persisted in the API, the number of status updates issued,
+// and the number of Secret write operations issued.
+func runGenerationBumpUpdate(t *testing.T, updateStatus bool) (int64, int, int) {
+	t.Helper()
+
+	ctx := context.Background()
+	controller, ssc, clientset, ss := setupGenerationBumpController(t, updateStatus)
+
+	old := ss.DeepCopy()
+	old.Generation = 1
+	sealedSecretEventHandlers(controller.queue).OnUpdate(old, ss)
+
+	if got := controller.queue.Len(); got != 1 {
+		t.Fatalf("expected the generation bump to be queued, got %d item(s)", got)
+	}
+	controller.processNextItem(ctx)
+
+	got, err := ssc.BitnamiV1alpha1().SealedSecrets(ss.Namespace).Get(ctx, ss.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("failed to read the SealedSecret back: %v", err)
+	}
+
+	statusUpdates := 0
+	for _, action := range ssc.Actions() {
+		if action.GetVerb() == "update" && action.GetSubresource() == "status" {
+			statusUpdates++
+		}
+	}
+
+	secretWrites := 0
+	for _, action := range clientset.Actions() {
+		if action.GetResource().Resource == "secrets" &&
+			(action.GetVerb() == "create" || action.GetVerb() == "update" || action.GetVerb() == "patch") {
+			secretWrites++
+		}
+	}
+
+	return got.Status.ObservedGeneration, statusUpdates, secretWrites
+}
+
+// TestGenerationBumpWithoutSpecChangeUpdatesObservedGeneration is a regression
+// test for SealedSecret updates that bump metadata.generation while decoding to an
+// identical spec (for example dropping `creationTimestamp: null`). The update used
+// to be suppressed entirely, leaving status.observedGeneration behind until the
+// next real spec change or a controller restart.
+func TestGenerationBumpWithoutSpecChangeUpdatesObservedGeneration(t *testing.T) {
+	observedGeneration, statusUpdates, secretWrites := runGenerationBumpUpdate(t, true)
+
+	if observedGeneration != 2 {
+		t.Errorf("expected observedGeneration to catch up to 2, got %d", observedGeneration)
+	}
+	if statusUpdates != 1 {
+		t.Errorf("expected exactly 1 status update, got %d", statusUpdates)
+	}
+	if secretWrites != 0 {
+		t.Errorf("expected no Secret writes for an identical decoded spec, got %d", secretWrites)
+	}
+}
+
+// TestGenerationBumpWithoutSpecChangeNoLoop ensures that the status update the
+// controller performs for the generation bump does not, by itself, requeue the
+// SealedSecret: status subresource writes must not bump the generation.
+func TestGenerationBumpWithoutSpecChangeNoLoop(t *testing.T) {
+	ctx := context.Background()
+	controller, ssc, _, ss := setupGenerationBumpController(t, true)
+
+	// Snapshot the pre-status-update object before processNextItem mutates ss in place.
+	beforeStatus := ss.DeepCopy()
+
+	old := ss.DeepCopy()
+	old.Generation = 1
+	sealedSecretEventHandlers(controller.queue).OnUpdate(old, ss)
+	if got := controller.queue.Len(); got != 1 {
+		t.Fatalf("expected the generation bump to be queued, got %d item(s)", got)
+	}
+	controller.processNextItem(ctx)
+
+	updated, err := ssc.BitnamiV1alpha1().SealedSecrets(ss.Namespace).Get(ctx, ss.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("failed to read the SealedSecret back: %v", err)
+	}
+	if updated.Status.ObservedGeneration != 2 {
+		t.Fatalf("expected observedGeneration to be updated to 2, got %d", updated.Status.ObservedGeneration)
+	}
+
+	// The controller's own status write shows up as an informer update that
+	// transitions observedGeneration (1 -> 2) and resourceVersion while keeping
+	// metadata.generation untouched.
+	afterStatus := updated.DeepCopy()
+	afterStatus.ResourceVersion = "3"
+	sealedSecretEventHandlers(controller.queue).OnUpdate(beforeStatus, afterStatus)
+
+	if got := controller.queue.Len(); got != 0 {
+		t.Fatalf("controller status update must not requeue the SealedSecret, got %d item(s)", got)
+	}
+}
+
+// TestGenerationBumpWithoutSpecChangeSkipsStatusWhenDisabled checks that when
+// --update-status is off the controller does not write any status subresource,
+// including for a generation bump.
+func TestGenerationBumpWithoutSpecChangeSkipsStatusWhenDisabled(t *testing.T) {
+	observedGeneration, statusUpdates, secretWrites := runGenerationBumpUpdate(t, false)
+
+	if observedGeneration != 1 {
+		t.Errorf("expected observedGeneration to stay 1 when status updates are disabled, got %d", observedGeneration)
+	}
+	if statusUpdates != 0 {
+		t.Errorf("expected no status updates when disabled, got %d", statusUpdates)
+	}
+	if secretWrites != 0 {
+		t.Errorf("expected no Secret writes for an identical decoded spec, got %d", secretWrites)
+	}
+}
