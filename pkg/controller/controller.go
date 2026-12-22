@@ -189,7 +189,15 @@ func watchKeySecrets(kinformer informers.SharedInformerFactory, registry *KeyReg
 
 func watchSealedSecrets(ssinformer ssinformer.SharedInformerFactory, queue workqueue.TypedRateLimitingInterface[string]) (cache.SharedIndexInformer, error) {
 	ssInformer := ssinformer.Bitnami().V1alpha1().SealedSecrets().Informer()
-	_, err := ssInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+	_, err := ssInformer.AddEventHandler(sealedSecretEventHandlers(queue))
+	if err != nil {
+		return nil, fmt.Errorf("could not add event handler to sealed secrets informer: %w", err)
+	}
+	return ssInformer, nil
+}
+
+func sealedSecretEventHandlers(queue workqueue.TypedRateLimitingInterface[string]) cache.ResourceEventHandlerFuncs {
+	return cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
 			key, err := cache.MetaNamespaceKeyFunc(obj)
 			if err == nil {
@@ -202,7 +210,7 @@ func watchSealedSecrets(ssinformer ssinformer.SharedInformerFactory, queue workq
 				if sealedSecretChanged(oldObj, newObj) {
 					queue.Add(key)
 				} else {
-					slog.Info("update suppressed, no changes in spec", "sealed-secret", key)
+					slog.Info("update suppressed, spec and generation unchanged", "sealed-secret", key)
 				}
 			}
 		},
@@ -215,13 +223,17 @@ func watchSealedSecrets(ssinformer ssinformer.SharedInformerFactory, queue workq
 				UnregisterCondition(ssecret)
 			}
 		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("could not add event handler to sealed secrets informer: %w", err)
 	}
-	return ssInformer, nil
 }
 
+// sealedSecretChanged reports whether an update to a SealedSecret must be
+// reprocessed. Besides the decoded spec it also compares metadata.generation,
+// because the API server bumps the generation for any raw spec change, including
+// ones that decode to an identical Go struct (for example dropping a redundant
+// `creationTimestamp: null` from spec.template.metadata). Such an update still
+// needs a full unseal so that status.observedGeneration catches up with
+// metadata.generation. Status-only and metadata-only updates leave the generation
+// untouched and remain suppressed.
 func sealedSecretChanged(oldObj, newObj interface{}) bool {
 	oldSealedSecret, err := convertSealedSecret(oldObj)
 	if err != nil {
@@ -229,6 +241,9 @@ func sealedSecretChanged(oldObj, newObj interface{}) bool {
 	}
 	newSealedSecret, err := convertSealedSecret(newObj)
 	if err != nil {
+		return true
+	}
+	if oldSealedSecret.ObjectMeta.Generation != newSealedSecret.ObjectMeta.Generation {
 		return true
 	}
 	return !reflect.DeepEqual(oldSealedSecret.Spec, newSealedSecret.Spec)
