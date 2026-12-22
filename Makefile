@@ -76,6 +76,7 @@ $(eval $(call binaries,linux,arm))
 $(eval $(call binaries,linux,ppc64le))
 $(eval $(call binaries,darwin,amd64))
 $(eval $(call binary,kubeseal,windows,amd64))
+$(eval $(call binary,kubeseal,windows,arm64))
 
 controller-static: controller-static-$(GOOS)-$(GOARCH)
 	cp $< $@

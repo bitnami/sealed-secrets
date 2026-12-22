@@ -72,7 +72,7 @@ jobs:
     strategy:
       matrix:
         go: ${{ fromJSON(needs.load-versions.outputs.go_version_list) }}
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-latest, windows-latest, windows-11-arm, ubuntu-latest]
         gotestsum: ["1.8.1"]
     steps:
 
