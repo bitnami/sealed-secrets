@@ -255,7 +255,7 @@ func secretEventHandlers(ssclientset ssclientset.Interface, queue workqueue.Type
 			if !ok {
 				return
 			}
-			if !secretChanged(oldSecret, newSecret) {
+			if !secretChanged(oldSecret, newSecret) && !becameManaged(oldSecret, newSecret) {
 				return
 			}
 			enqueueOwningSealedSecret(ssclientset, queue, newSecret)
@@ -280,6 +280,12 @@ func secretEventHandlers(ssclientset ssclientset.Interface, queue workqueue.Type
 func secretChanged(oldSecret, newSecret *corev1.Secret) bool {
 	return !reflect.DeepEqual(oldSecret.Data, newSecret.Data) ||
 		oldSecret.Type != newSecret.Type
+}
+
+// becameManaged reports whether a Secret update added the managed annotation, so that
+// a SealedSecret that previously failed to take over the existing Secret is retried.
+func becameManaged(oldSecret, newSecret *corev1.Secret) bool {
+	return !isAnnotatedToBeManaged(oldSecret) && isAnnotatedToBeManaged(newSecret)
 }
 
 // enqueueOwningSealedSecret queues the SealedSecret that owns or manages the given Secret, if any.
