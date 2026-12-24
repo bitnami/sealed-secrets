@@ -835,6 +835,28 @@ func TestSecretUpdateHandler(t *testing.T) {
 			wantKey: "ns/db",
 		},
 		{
+			name:          "unowned secret annotated as managed",
+			sealedSecrets: []runtime.Object{ss},
+			secret:        &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "db"}, Data: data},
+			modify: func(s *corev1.Secret) {
+				s.Annotations = map[string]string{ssv1alpha1.SealedSecretManagedAnnotation: "true"}
+			},
+			wantKey: "ns/db",
+		},
+		{
+			name:          "managed secret other annotation modified",
+			sealedSecrets: []runtime.Object{ss},
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace:   "ns",
+					Name:        "db",
+					Annotations: map[string]string{ssv1alpha1.SealedSecretManagedAnnotation: "true"},
+				},
+				Data: data,
+			},
+			modify: func(s *corev1.Secret) { s.Annotations["example.com/note"] = "added by another tool" },
+		},
+		{
 			name:   "no matching sealed secret",
 			secret: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "unrelated"}, Data: data},
 			modify: func(s *corev1.Secret) { s.Data["password"] = []byte("changed") },
