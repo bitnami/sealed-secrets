@@ -7,12 +7,13 @@ import (
 	"testing"
 )
 
-func TestHybridDecryptTooShort(t *testing.T) {
+func TestHybridDecryptErrors(t *testing.T) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("rsa.GenerateKey failed: %v", err)
 	}
 	privKeys := map[string]*rsa.PrivateKey{"k1": priv}
+
 	for _, tc := range []struct {
 		name       string
 		ciphertext []byte
@@ -28,4 +29,22 @@ func TestHybridDecryptTooShort(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("undecryptable-but-well-formed", func(t *testing.T) {
+		_, err := HybridDecrypt(rand.Reader, privKeys, []byte{0x00, 0x02, 0xaa, 0xbb, 0xcc}, nil)
+		if err == nil || errors.Is(err, ErrTooShort) {
+			t.Errorf("error = %v; want generic decryption failure", err)
+		}
+	})
+
+	t.Run("round-trip", func(t *testing.T) {
+		ct, err := HybridEncrypt(rand.Reader, &priv.PublicKey, []byte("secret"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pt, err := HybridDecrypt(rand.Reader, privKeys, ct, nil)
+		if err != nil || string(pt) != "secret" {
+			t.Errorf("got %q, %v", pt, err)
+		}
+	})
 }

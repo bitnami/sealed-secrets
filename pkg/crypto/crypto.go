@@ -76,14 +76,15 @@ func HybridEncrypt(rnd io.Reader, pubKey *rsa.PublicKey, plaintext, label []byte
 // HybridDecrypt performs a regular AES-GCM + RSA-OAEP decryption.
 // The private keys map has a fingerprint of each public key as the map key.
 func HybridDecrypt(rnd io.Reader, privKeys map[string]*rsa.PrivateKey, ciphertext, label []byte) ([]byte, error) {
-	if len(ciphertext) < 2 || len(ciphertext) < int(binary.BigEndian.Uint16(ciphertext))+2 {
-		return nil, ErrTooShort
-	}
-
 	// TODO(mkm): use the key fingerprint encoded in ciphertext (if present) instead of trying all the possible keys
 	for _, privKey := range privKeys {
-		if secret, err := singleDecrypt(rnd, privKey, ciphertext, label); err == nil {
+		secret, err := singleDecrypt(rnd, privKey, ciphertext, label)
+		if err == nil {
 			return secret, nil
+		}
+		if errors.Is(err, ErrTooShort) {
+			// Malformed input: no other key can do better, so surface the sentinel.
+			return nil, err
 		}
 	}
 	return nil, fmt.Errorf("no key could decrypt secret")
