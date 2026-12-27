@@ -78,6 +78,9 @@ func HybridEncrypt(rnd io.Reader, pubKey *rsa.PublicKey, plaintext, label []byte
 func HybridDecrypt(rnd io.Reader, privKeys map[string]*rsa.PrivateKey, ciphertext, label []byte) ([]byte, error) {
 	// TODO(mkm): use the key fingerprint encoded in ciphertext (if present) instead of trying all the possible keys
 	for _, privKey := range privKeys {
+		if privKey == nil {
+			continue
+		}
 		if secret, err := singleDecrypt(rnd, privKey, ciphertext, label); err == nil {
 			return secret, nil
 		}
