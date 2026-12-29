@@ -1125,3 +1125,29 @@ func (m *mockClientConfig) ConfigAccess() clientcmd.ConfigAccess {
 func (m *mockClientConfig) RawConfig() (clientcmdapi.Config, error) {
 	return clientcmdapi.Config{}, nil
 }
+
+func TestCheckCertRedirect(t *testing.T) {
+	request := func(url string) *http.Request {
+		return httptest.NewRequest(http.MethodGet, url, nil)
+	}
+	tests := []struct {
+		name    string
+		to      string
+		via     []*http.Request
+		wantErr bool
+	}{
+		{name: "https to https", to: "https://b/", via: []*http.Request{request("https://a/")}},
+		{name: "http to https", to: "https://b/", via: []*http.Request{request("http://a/")}},
+		{name: "http to http", to: "http://b/", via: []*http.Request{request("http://a/")}},
+		{name: "https to http", to: "http://b/", via: []*http.Request{request("https://a/")}, wantErr: true},
+		{name: "http to https to http", to: "http://c/", via: []*http.Request{request("http://a/"), request("https://b/")}, wantErr: true},
+		{name: "too many", to: "https://b/", via: slices.Repeat([]*http.Request{request("https://a/")}, 10), wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := checkCertRedirect(request(tc.to), tc.via); (err != nil) != tc.wantErr {
+				t.Errorf("checkCertRedirect() = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}

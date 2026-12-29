@@ -124,7 +124,7 @@ func openCertURI(uri string) (io.ReadCloser, error) {
 	t := &http.Transport{Proxy: http.ProxyFromEnvironment}
 	// #nosec: G111 -- we want to allow all files to be opened
 	t.RegisterProtocol("file", http.NewFileTransport(http.Dir("/")))
-	c := &http.Client{Transport: t}
+	c := &http.Client{Transport: t, CheckRedirect: checkCertRedirect}
 
 	resp, err := c.Get(uri)
 	if err != nil {
@@ -134,6 +134,18 @@ func openCertURI(uri string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("cannot fetch %q: %s", uri, resp.Status)
 	}
 	return resp.Body, nil
+}
+
+// checkCertRedirect refuses to follow a redirect from https to another scheme. The certificate isn't
+// signed by a trusted CA, so only the connection protects it from being replaced.
+func checkCertRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
+	}
+	return nil
 }
 
 // openCertCluster fetches a certificate by performing an HTTP request to the controller
