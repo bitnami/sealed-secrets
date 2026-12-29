@@ -102,7 +102,10 @@ if [[ -z "$service_account" ]]; then
     exit 1
 fi
 
-TMPKUBE=$(mktemp)
+TMPDIR_KUBE=$(mktemp -d)
+trap 'rm -rf "$TMPDIR_KUBE"' EXIT
+TMPKUBE="$TMPDIR_KUBE/config"
+TMPUSER="$TMPDIR_KUBE/user"
 kubectl config view --flatten --minify > "$TMPKUBE"
 export KUBECONFIG="$TMPKUBE"
 if ! silence kubectl --kubeconfig "$TMPKUBE" -n "$namespace" get sa "$service_account"; then
@@ -111,9 +114,17 @@ if ! silence kubectl --kubeconfig "$TMPKUBE" -n "$namespace" get sa "$service_ac
 fi
 sa_secret="$(kubectl --kubeconfig "$TMPKUBE" -n "$namespace" get sa "$service_account" -o jsonpath='{.secrets[0].name}')"
 sa_token="$(kubectl --kubeconfig "$TMPKUBE" -n "$namespace" get secret "$sa_secret" -o jsonpath='{.data.token}')"
-silence kubectl --kubeconfig "$TMPKUBE" config set-credentials "kubesudo:$namespace:$service_account" --token="$(echo "$sa_token" | base64 --decode)"
+# Other users can see the arguments of a process, so the token is written to a file by the shell
+cat > "$TMPUSER" <<EOF
+apiVersion: v1
+kind: Config
+users:
+- name: "kubesudo:$namespace:$service_account"
+  user:
+    token: "$(echo "$sa_token" | base64 --decode)"
+EOF
 silence kubectl --kubeconfig "$TMPKUBE" config set-context "$(kubectl config current-context)" --user="kubesudo:$namespace:$service_account"
+export KUBECONFIG="$TMPKUBE:$TMPUSER"
 # We assume the controller is running in the same namespace as the ServiceAccount
 # and the controller service name is the same used for the ServiceAccount name
 kubeseal --controller-name="$service_account" --controller-namespace="$namespace" "$@"
-rm "$TMPKUBE"
