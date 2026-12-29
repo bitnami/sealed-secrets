@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	goflag "flag"
 
@@ -194,6 +195,10 @@ func runCLI(w io.Writer, cfg *config) (err error) {
 
 	if flags.reEncrypt {
 		return kubeseal.ReEncryptSealedSecret(cfg.ctx, cfg.clientConfig, flags.controllerNs, flags.controllerName, flags.outputFormat, input, w, scheme.Codecs)
+	}
+
+	if strings.HasPrefix(strings.ToLower(flags.certURL), "http://") {
+		fmt.Fprintf(os.Stderr, "warning: fetching the certificate over http. Anyone who can change the network traffic can replace it and decrypt your secrets, use https instead\n")
 	}
 
 	f, err := kubeseal.OpenCert(cfg.ctx, cfg.clientConfig, flags.controllerNs, flags.controllerName, flags.certURL)
