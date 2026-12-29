@@ -1,13 +1,17 @@
 package controller
 
 import (
+	"context"
+	"reflect"
 	"testing"
 
 	ssv1alpha1 "github.com/bitnami/sealed-secrets/pkg/apis/sealedsecrets/v1alpha1"
+	ssfake "github.com/bitnami/sealed-secrets/pkg/client/clientset/versioned/fake"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // setupTestMetrics creates a fresh metrics setup for testing
@@ -136,7 +140,7 @@ func TestUnregisterCondition(t *testing.T) {
 	}
 
 	// Now unregister the condition
-	UnregisterCondition(ssecret)
+	UnregisterCondition(ssecret.Namespace, ssecret.Name)
 
 	// Verify metric was removed
 	metricFamilies, err = registry.Gather()
@@ -149,17 +153,11 @@ func TestUnregisterCondition(t *testing.T) {
 	}
 }
 
-func TestUnregisterConditionWithNilStatus(t *testing.T) {
-	ssecret := &ssv1alpha1.SealedSecret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "test-ns",
-			Name:      "test-secret",
-		},
-		Status: nil,
-	}
+func TestUnregisterConditionNotObserved(t *testing.T) {
+	setupTestMetrics()
 
 	// Should not panic
-	UnregisterCondition(ssecret)
+	UnregisterCondition("test-ns", "test-secret")
 }
 
 func TestObserveConditionWithNilStatus(t *testing.T) {
@@ -198,7 +196,7 @@ func TestUnregisterConditionWithMissingLabel(t *testing.T) {
 	ObserveCondition(ssecret)
 
 	// Now unregister the condition - should work with empty instance label
-	UnregisterCondition(ssecret)
+	UnregisterCondition(ssecret.Namespace, ssecret.Name)
 
 	// Verify metric was removed
 	metricFamilies, err := registry.Gather()
@@ -258,5 +256,52 @@ func TestObserveConditionRespectsOmitSecretLabels(t *testing.T) {
 		if mf.GetName() == "sealed_secrets_controller_condition_info" && len(mf.GetMetric()) > 0 {
 			t.Errorf("Expected condition_info to be empty when omit flag is on, got %d series", len(mf.GetMetric()))
 		}
+	}
+}
+
+func TestConditionSeriesAreRemoved(t *testing.T) {
+	registry := setupTestMetrics()
+	instances := func() []string {
+		t.Helper()
+		metricFamilies, err := registry.Gather()
+		if err != nil {
+			t.Fatalf("Failed to gather metrics: %v", err)
+		}
+		var got []string
+		for _, mf := range metricFamilies {
+			for _, metric := range mf.GetMetric() {
+				got = append(got, getLabel(metric.GetLabel(), labelName)+"/"+getLabel(metric.GetLabel(), labelInstance))
+			}
+		}
+		return got
+	}
+	observe := func(name, instance string) {
+		ssecret := newTestSealedSecret("ns", name)
+		ssecret.Labels = map[string]string{"app.kubernetes.io/instance": instance}
+		ssecret.Status = &ssv1alpha1.SealedSecretStatus{
+			Conditions: []ssv1alpha1.SealedSecretCondition{{Type: ssv1alpha1.SealedSecretSynced, Status: corev1.ConditionTrue}},
+		}
+		ObserveCondition(ssecret)
+	}
+
+	observe("other", "a")
+	for _, instance := range []string{"a", "b", "c"} {
+		observe("db", instance)
+	}
+	if got, want := instances(), []string{"db/c", "other/a"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after label changes: got series %v, want %v", got, want)
+	}
+
+	// The SealedSecret is not in the informer cache, as after its deletion.
+	clientset := fake.NewClientset()
+	ctrl, err := prepareController(clientset, "ns", "key-ns", nil, &Flags{}, ssfake.NewSimpleClientset(), testKeyRegister(t, context.Background(), clientset, "key-ns"))
+	if err != nil {
+		t.Fatalf("prepareController failed: %v", err)
+	}
+	if err := ctrl.unseal(context.Background(), "ns/db"); err != nil {
+		t.Fatalf("unseal() = %v", err)
+	}
+	if got, want := instances(), []string{"other/a"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after deletion: got series %v, want %v", got, want)
 	}
 }

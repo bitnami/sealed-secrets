@@ -2,12 +2,14 @@ package controller
 
 import (
 	"net/http"
+	"sync"
 
 	"github.com/bitnami/sealed-secrets/pkg/apis/sealedsecrets/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // Define Prometheus Exporter namespace (prefix) for all metric names.
@@ -36,6 +38,10 @@ var conditionStatusToGaugeValue = map[v1.ConditionStatus]float64{
 	v1.ConditionUnknown: 0,
 	v1.ConditionTrue:    1,
 }
+
+// observedInstances maps the types.NamespacedName of a SealedSecret to the instance label of its
+// condition_info series, so that they can be removed when the label changes.
+var observedInstances sync.Map
 
 // Define Prometheus metrics to expose.
 var (
@@ -115,27 +121,30 @@ func ObserveCondition(ssecret *v1alpha1.SealedSecret) {
 	if ssecret.Status == nil {
 		return
 	}
+	instance := ssecret.Labels["app.kubernetes.io/instance"]
+	previous, loaded := observedInstances.Swap(types.NamespacedName{Namespace: ssecret.Namespace, Name: ssecret.Name}, instance)
+	if loaded && previous != instance {
+		deleteConditionSeries(ssecret.Namespace, ssecret.Name)
+	}
 	for _, condition := range ssecret.Status.Conditions {
 		conditionInfo.With(prometheus.Labels{
 			labelNamespace: ssecret.Namespace,
 			labelName:      ssecret.Name,
 			labelCondition: string(condition.Type),
-			labelInstance:  ssecret.Labels["app.kubernetes.io/instance"],
+			labelInstance:  instance,
 		}).Set(conditionStatusToGaugeValue[condition.Status])
 	}
 }
 
 // UnregisterCondition unregisters Gauges associated to a SealedSecret conditions.
-func UnregisterCondition(ssecret *v1alpha1.SealedSecret) {
-	if metricsOmitSecretLabels {
-		return
+func UnregisterCondition(namespace, name string) {
+	if _, loaded := observedInstances.LoadAndDelete(types.NamespacedName{Namespace: namespace, Name: name}); loaded {
+		deleteConditionSeries(namespace, name)
 	}
-	if ssecret.Status == nil {
-		return
-	}
-	for _, condition := range ssecret.Status.Conditions {
-		conditionInfo.DeleteLabelValues(ssecret.Namespace, ssecret.Name, string(condition.Type), ssecret.Labels["app.kubernetes.io/instance"])
-	}
+}
+
+func deleteConditionSeries(namespace, name string) {
+	conditionInfo.DeletePartialMatch(prometheus.Labels{labelNamespace: namespace, labelName: name})
 }
 
 // Instrument HTTP handler.

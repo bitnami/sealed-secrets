@@ -211,9 +211,6 @@ func watchSealedSecrets(ssinformer ssinformer.SharedInformerFactory, queue workq
 			if err == nil {
 				queue.Add(key)
 			}
-			if ssecret, ok := obj.(*ssv1alpha1.SealedSecret); ok {
-				UnregisterCondition(ssecret)
-			}
 		},
 	})
 	if err != nil {
@@ -403,16 +400,18 @@ func (c *Controller) unseal(ctx context.Context, key string) (unsealErr error) {
 	}
 
 	if !exists {
+		ns, name, err := cache.SplitMetaNamespaceKey(key)
+		if err != nil {
+			return err
+		}
+		UnregisterCondition(ns, name)
+
 		// the dependent secret will be GC: by k8s itself, see:
 		// https://kubernetes.io/docs/concepts/workloads/controllers/garbage-collection/#owners-and-dependents
 
 		// TODO: remove this feature flag in a subsequent release.
 		if c.oldGCBehavior {
 			slog.Info("SealedSecret has gone, deleting Secret", "sealed-secret", key)
-			ns, name, err := cache.SplitMetaNamespaceKey(key)
-			if err != nil {
-				return err
-			}
 			err = c.sclient.Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{})
 			if err != nil && !k8serrors.IsNotFound(err) {
 				return err
