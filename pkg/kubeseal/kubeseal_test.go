@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
+		typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -93,6 +94,35 @@ func tmpfile(t *testing.T, contents []byte) string {
 		t.Fatalf("Failed to close tempfile: %v", err)
 	}
 	return f.Name()
+}
+
+type noPortsClient struct {
+		typedcorev1.CoreV1Interface
+}
+
+func (noPortsClient) Services(string) typedcorev1.ServiceInterface {
+		return noPortsService{}
+}
+
+type noPortsService struct {
+		typedcorev1.ServiceInterface
+}
+
+func (noPortsService) Get(_ context.Context, name string, _ metav1.GetOptions) (*v1.Service, error) {
+		return &v1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test"}}, nil
+}
+
+func TestGetServicePortNameNoPorts(t *testing.T) {
+		name, err := getServicePortName(context.Background(), noPortsClient{}, "sealed-secrets-controller", "test", "")
+		if err == nil {
+				t.Fatal("expected an error for a service with no ports")
+		}
+		if !strings.Contains(err.Error(), "has no ports") {
+				t.Fatalf("expected a has-no-ports error, got: %v", err)
+		}
+		if name != "" {
+				t.Fatalf("expected an empty port name, got: %q", name)
+		}
 }
 
 func TestParseKey(t *testing.T) {

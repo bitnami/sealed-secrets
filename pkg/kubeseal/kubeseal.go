@@ -100,6 +100,9 @@ func getServicePortName(ctx context.Context, client corev1.CoreV1Interface, name
 	if err != nil {
 		return "", fmt.Errorf("cannot get sealed secret service: %v.\nPlease, use the flag --controller-name and --controller-namespace to set up the name and namespace of the sealed secrets controller", err)
 	}
+	if len(service.Spec.Ports) == 0 {
+		return "", fmt.Errorf("sealed secret service %q in namespace %q has no ports; please check the controller service and set the flag --controller-name and --controller-namespace to the name and namespace of the sealed secrets controller", serviceName, namespace)
+	}
 	return service.Spec.Ports[0].Name, nil
 }
 
