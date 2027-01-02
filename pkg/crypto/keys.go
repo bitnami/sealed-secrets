@@ -44,7 +44,7 @@ func SignKeyWithNotBefore(r io.Reader, key *rsa.PrivateKey, notBefore time.Time,
 
 	cert := x509.Certificate{
 		SerialNumber: serialNo,
-		KeyUsage:     x509.KeyUsageEncipherOnly,
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
 		NotBefore:    notBefore.UTC(),
 		NotAfter:     notBefore.Add(validFor).UTC(),
 		Issuer: pkix.Name{
